@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Alert } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { getTheme } from './src/temas';
 import {
@@ -14,6 +15,19 @@ import {
   INITIAL_ALERTS,
   INITIAL_ANNOUNCEMENTS,
 } from './src/mockData';
+import {
+  AppSnapshot,
+  loadSnapshot,
+  saveProduct,
+  deleteProduct,
+  adjustStock,
+  resolveAlert,
+  resolveAllAlerts,
+  createAnnouncement,
+  toggleAnnouncementPin,
+  deleteAnnouncement,
+  updateStoreProfile,
+} from './src/api';
 import { TelaLogin } from './src/TelaLogin';
 import { AppLayout } from './src/AppLayout';
 import { TelaInicio } from './src/telaInicio';
@@ -23,6 +37,11 @@ import { TelaRelatorios } from './src/telaRelatorios';
 import { TelaAlertas } from './src/telaAlertas';
 import { TelaComunicados } from './src/telaComunicados';
 import { TelaConfiguracoes } from './src/telaConfiguracoes';
+
+function showBackendError(error: unknown) {
+  const message = error instanceof Error ? error.message : 'Não foi possível guardar as alterações.';
+  Alert.alert('Erro de comunicação', message);
+}
 
 export default function App() {
   const [themeMode, setThemeMode] = useState<ThemeMode>('dark');
@@ -34,56 +53,146 @@ export default function App() {
   const [announcements, setAnnouncements] = useState<Announcement[]>(INITIAL_ANNOUNCEMENTS);
 
   const theme = getTheme(themeMode);
+  const backendToken = session?.accessToken;
 
-  const handleSaveProduct = (saved: Product) => {
-    setProducts((prev) => {
-      const exists = prev.some((p) => p.id === saved.id);
-      return exists ? prev.map((p) => (p.id === saved.id ? saved : p)) : [saved, ...prev];
-    });
+  const refreshData = async (token: string) => {
+    const snapshot = await loadSnapshot(token);
+    setProducts(snapshot.products);
+    setAlerts(snapshot.alerts);
+    setAnnouncements(snapshot.announcements);
   };
 
-  const handleDeleteProduct = (id: string) => {
-    setProducts((prev) => prev.filter((p) => p.id !== id));
+  const handleLogin = (userSession: StoreSession, snapshot?: AppSnapshot) => {
+    setSession(userSession);
+    if (snapshot) {
+      setProducts(snapshot.products);
+      setAlerts(snapshot.alerts);
+      setAnnouncements(snapshot.announcements);
+    } else {
+      setProducts(INITIAL_PRODUCTS);
+      setAlerts(INITIAL_ALERTS);
+      setAnnouncements(INITIAL_ANNOUNCEMENTS);
+    }
+    setActiveScreen('Inicio');
   };
 
-  const handleAdjustStock = (productId: string, delta: number) => {
-    setProducts((prev) =>
-      prev.map((p) => {
-        if (p.id !== productId) return p;
-        const newStock = Math.max(0, p.stock + delta);
-        const newStatus: Product['status'] =
-          newStock === 0 ? 'Esgotado' : newStock <= p.minStock ? 'Baixo' : 'Normal';
-        return { ...p, stock: newStock, status: newStatus };
-      })
-    );
+  const handleLogout = () => {
+    setSession(null);
+    setProducts(INITIAL_PRODUCTS);
+    setAlerts(INITIAL_ALERTS);
+    setAnnouncements(INITIAL_ANNOUNCEMENTS);
+    setActiveScreen('Inicio');
   };
 
-
-  const handleResolveAlert = (id: string) => {
-    setAlerts((prev) => prev.map((a) => (a.id === id ? { ...a, resolved: true } : a)));
+  const handleSaveProduct = async (saved: Product) => {
+    if (!backendToken) {
+      setProducts((previous) => {
+        const exists = previous.some((product) => product.id === saved.id);
+        return exists ? previous.map((product) => product.id === saved.id ? saved : product) : [saved, ...previous];
+      });
+      return;
+    }
+    try {
+      await saveProduct(backendToken, saved);
+      await refreshData(backendToken);
+    } catch (error) { showBackendError(error); }
   };
 
-  const handleResolveAllAlerts = () => {
-    setAlerts((prev) => prev.map((a) => ({ ...a, resolved: true })));
+  const handleDeleteProduct = async (id: string) => {
+    if (!backendToken) {
+      setProducts((previous) => previous.filter((product) => product.id !== id));
+      return;
+    }
+    try {
+      await deleteProduct(backendToken, id);
+      await refreshData(backendToken);
+    } catch (error) { showBackendError(error); }
   };
 
-  const handleAddAnnouncement = (item: Announcement) => {
-    setAnnouncements((prev) => {
-      const base = item.pinned ? prev.map((a) => ({ ...a, pinned: false })) : prev;
-      return [item, ...base];
-    });
+  const handleAdjustStock = async (productId: string, delta: number) => {
+    if (!backendToken) {
+      setProducts((previous) => previous.map((product) => {
+        if (product.id !== productId) return product;
+        const stock = Math.max(0, product.stock + delta);
+        return { ...product, stock, status: stock === 0 ? 'Esgotado' : stock <= product.minStock ? 'Baixo' : 'Normal' };
+      }));
+      return;
+    }
+    try {
+      await adjustStock(backendToken, productId, delta);
+      await refreshData(backendToken);
+    } catch (error) { showBackendError(error); }
   };
 
-  const handleTogglePin = (id: string) => {
-    setAnnouncements((prev) =>
-      prev.map((a) =>
-        a.id === id ? { ...a, pinned: !a.pinned } : { ...a, pinned: false }
-      )
-    );
+  const handleResolveAlert = async (id: string) => {
+    if (!backendToken) {
+      setAlerts((previous) => previous.map((alert) => alert.id === id ? { ...alert, resolved: true } : alert));
+      return;
+    }
+    try {
+      await resolveAlert(backendToken, id);
+      await refreshData(backendToken);
+    } catch (error) { showBackendError(error); }
   };
 
-  const handleDeleteAnnouncement = (id: string) => {
-    setAnnouncements((prev) => prev.filter((a) => a.id !== id));
+  const handleResolveAllAlerts = async () => {
+    if (!backendToken) {
+      setAlerts((previous) => previous.map((alert) => ({ ...alert, resolved: true })));
+      return;
+    }
+    try {
+      await resolveAllAlerts(backendToken);
+      await refreshData(backendToken);
+    } catch (error) { showBackendError(error); }
+  };
+
+  const handleAddAnnouncement = async (item: Announcement) => {
+    if (!backendToken) {
+      setAnnouncements((previous) => {
+        const base = item.pinned ? previous.map((announcement) => ({ ...announcement, pinned: false })) : previous;
+        return [item, ...base];
+      });
+      return;
+    }
+    try {
+      await createAnnouncement(backendToken, item);
+      await refreshData(backendToken);
+    } catch (error) { showBackendError(error); }
+  };
+
+  const handleTogglePin = async (id: string) => {
+    if (!backendToken) {
+      setAnnouncements((previous) => previous.map((item) =>
+        item.id === id ? { ...item, pinned: !item.pinned } : { ...item, pinned: false },
+      ));
+      return;
+    }
+    const current = announcements.find((item) => item.id === id);
+    if (!current) return;
+    try {
+      await toggleAnnouncementPin(backendToken, id, !current.pinned);
+      await refreshData(backendToken);
+    } catch (error) { showBackendError(error); }
+  };
+
+  const handleDeleteAnnouncement = async (id: string) => {
+    if (!backendToken) {
+      setAnnouncements((previous) => previous.filter((item) => item.id !== id));
+      return;
+    }
+    try {
+      await deleteAnnouncement(backendToken, id);
+      await refreshData(backendToken);
+    } catch (error) { showBackendError(error); }
+  };
+
+  const handleUpdateSession = async (updated: StoreSession) => {
+    if (!backendToken) {
+      setSession(updated);
+      return;
+    }
+    const result = await updateStoreProfile(backendToken, updated);
+    setSession(result.session);
   };
 
   if (!session) {
@@ -94,18 +203,15 @@ export default function App() {
           theme={theme}
           themeMode={themeMode}
           onToggleTheme={setThemeMode}
-          onLogin={(userSession) => {
-            setSession(userSession);
-            setActiveScreen('Inicio');
-          }}
+          onLogin={handleLogin}
         />
       </>
     );
   }
 
-  const activeAlertsCount = alerts.filter((a) => !a.resolved).length;
-  const activeAnnouncementsCount = announcements.filter((a) => a.status === 'Ativo').length;
-  const pinnedAnnouncement = announcements.find((a) => a.pinned && a.status === 'Ativo');
+  const activeAlertsCount = alerts.filter((alert) => !alert.resolved).length;
+  const activeAnnouncementsCount = announcements.filter((announcement) => announcement.status === 'Ativo').length;
+  const pinnedAnnouncement = announcements.find((announcement) => announcement.pinned && announcement.status === 'Ativo');
 
   return (
     <>
@@ -118,33 +224,18 @@ export default function App() {
         alertsCount={activeAlertsCount}
         announcementsCount={activeAnnouncementsCount}
         pinnedAnnouncement={pinnedAnnouncement}
-        onLogout={() => setSession(null)}
+        onLogout={handleLogout}
       >
         {activeScreen === 'Inicio' && (
-          <TelaInicio
-            theme={theme}
-            products={products}
-            alerts={alerts}
-            onNavigate={setActiveScreen}
-          />
+          <TelaInicio theme={theme} products={products} alerts={alerts} onNavigate={setActiveScreen} />
         )}
 
         {activeScreen === 'Estoque' && (
-          <TelaEstoque
-            theme={theme}
-            products={products}
-            onSaveProduct={handleSaveProduct}
-            onDeleteProduct={handleDeleteProduct}
-          />
+          <TelaEstoque theme={theme} products={products} onSaveProduct={handleSaveProduct} onDeleteProduct={handleDeleteProduct} />
         )}
 
         {activeScreen === 'Escanear' && (
-          <TelaEscanear
-            theme={theme}
-            products={products}
-            onAdjustStock={handleAdjustStock}
-            onAddNewProduct={handleSaveProduct}
-          />
+          <TelaEscanear theme={theme} products={products} onAdjustStock={handleAdjustStock} onAddNewProduct={handleSaveProduct} />
         )}
 
         {activeScreen === 'Relatorios' && <TelaRelatorios theme={theme} />}
@@ -175,7 +266,7 @@ export default function App() {
             themeMode={themeMode}
             onChangeTheme={setThemeMode}
             session={session}
-            onUpdateSession={setSession}
+            onUpdateSession={handleUpdateSession}
           />
         )}
       </AppLayout>

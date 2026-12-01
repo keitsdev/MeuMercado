@@ -14,6 +14,9 @@ export interface StoreSession {
   neighborhood: string;
   managerName: string;
   email: string;
+  storeId?: string;
+  accessToken?: string;
+  isDemo?: boolean;
 }
 
 export interface Product {

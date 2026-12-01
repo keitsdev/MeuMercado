@@ -18,7 +18,7 @@ interface TelaConfiguracoesProps {
   themeMode: ThemeMode;
   onChangeTheme: (mode: ThemeMode) => void;
   session: StoreSession;
-  onUpdateSession: (updated: StoreSession) => void;
+  onUpdateSession: (updated: StoreSession) => void | Promise<void>;
 }
 
 export const TelaConfiguracoes: React.FC<TelaConfiguracoesProps> = ({
@@ -39,17 +39,26 @@ export const TelaConfiguracoes: React.FC<TelaConfiguracoesProps> = ({
   const [notifyLowStock, setNotifyLowStock] = useState(true);
   const [notifyExpiry, setNotifyExpiry] = useState(true);
   const [savedBanner, setSavedBanner] = useState(false);
+  const [profileError, setProfileError] = useState('');
 
-  const handleSaveProfile = () => {
+  const handleSaveProfile = async () => {
     if (!marketName.trim() || !managerName.trim()) return;
-    onUpdateSession({
-      marketName: marketName.trim(),
-      neighborhood: neighborhood.trim() || 'Matriz',
-      managerName: managerName.trim(),
-      email: email.trim() || session.email,
-    });
-    setSavedBanner(true);
-    setTimeout(() => setSavedBanner(false), 3000);
+    setProfileError('');
+    try {
+      await onUpdateSession({
+        marketName: marketName.trim(),
+        neighborhood: neighborhood.trim() || 'Matriz',
+        managerName: managerName.trim(),
+        email: email.trim() || session.email,
+        storeId: session.storeId,
+        accessToken: session.accessToken,
+      });
+      setSavedBanner(true);
+      setTimeout(() => setSavedBanner(false), 3000);
+    } catch (error) {
+      setSavedBanner(false);
+      setProfileError(error instanceof Error ? error.message : 'Não foi possível guardar o perfil.');
+    }
   };
 
   return (
@@ -235,6 +244,9 @@ export const TelaConfiguracoes: React.FC<TelaConfiguracoesProps> = ({
               </Text>
             </View>
           )}
+          {profileError ? (
+            <Text style={[styles.cardSub, { color: theme.danger, marginTop: 12 }]}>{profileError}</Text>
+          ) : null}
         </View>
       </View>
     </ScrollView>

@@ -8,16 +8,18 @@ import {
   KeyboardAvoidingView,
   Platform,
   ScrollView,
+  ActivityIndicator,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { AppTheme } from './temas';
 import { StoreSession, ThemeMode } from './types';
+import { AppSnapshot, authenticate } from './api';
 
 interface TelaLoginProps {
   theme: AppTheme;
   themeMode: ThemeMode;
   onToggleTheme: (mode: ThemeMode) => void;
-  onLogin: (session: StoreSession) => void;
+  onLogin: (session: StoreSession, snapshot?: AppSnapshot) => void;
 }
 
 export const TelaLogin: React.FC<TelaLoginProps> = ({
@@ -27,6 +29,8 @@ export const TelaLogin: React.FC<TelaLoginProps> = ({
   onLogin,
 }) => {
   const [loginMode, setLoginMode] = useState<'demo' | 'custom'>('custom');
+  const [accountMode, setAccountMode] = useState<'register' | 'login'>('register');
+  const [submitting, setSubmitting] = useState(false);
 
   const [username, setUsername] = useState('gerente');
   const [password, setPassword] = useState('1234');
@@ -40,7 +44,8 @@ export const TelaLogin: React.FC<TelaLoginProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
 
-  const handleLogin = () => {
+  const handleLogin = async () => {
+    if (submitting) return;
     if (loginMode === 'demo') {
       if (!username.trim() || !password.trim()) {
         setError('Preencha usuário e senha.');
@@ -52,29 +57,33 @@ export const TelaLogin: React.FC<TelaLoginProps> = ({
         neighborhood: 'Vila Operária',
         managerName: username.trim() === 'gerente' ? 'Gerente' : username.trim(),
         email: `${username.trim().toLowerCase().replace(/\s+/g, '.')}@saojorge.com`,
+        isDemo: true,
       });
       return;
     }
 
-    if (!marketName.trim() || !managerName.trim() || !customPassword.trim()) {
-      setError('Preencha pelo menos o nome do mercado, do gerente e a senha.');
+    if (!email.trim() || !customPassword.trim() || (accountMode === 'register' && (!marketName.trim() || !managerName.trim()))) {
+      setError(accountMode === 'register'
+        ? 'Preencha o nome do mercado, o nome do gerente, o e-mail e a palavra-passe.'
+        : 'Preencha o e-mail e a palavra-passe.');
       return;
     }
-
     setError('');
-    const formattedEmail =
-      email.trim() ||
-      `${managerName.trim().toLowerCase().replace(/\s+/g, '.')}@${marketName
-        .trim()
-        .toLowerCase()
-        .replace(/\s+/g, '')}.com`;
-
-    onLogin({
-      marketName: marketName.trim(),
-      neighborhood: neighborhood.trim() || 'Matriz',
-      managerName: managerName.trim(),
-      email: formattedEmail,
-    });
+    setSubmitting(true);
+    try {
+      const snapshot = await authenticate(accountMode, {
+        marketName: marketName.trim(),
+        neighborhood: neighborhood.trim(),
+        managerName: managerName.trim(),
+        email: email.trim(),
+        password: customPassword,
+      });
+      onLogin(snapshot.session, snapshot);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Não foi possível autenticar.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -157,48 +166,60 @@ export const TelaLogin: React.FC<TelaLoginProps> = ({
 
           {loginMode === 'custom' ? (
             <View style={styles.form}>
-              <Text style={[styles.label, { color: theme.textSecondary }]}>NOME DO MERCADO *</Text>
-              <View style={[styles.inputBox, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
-                <Ionicons name="storefront-outline" size={18} color={theme.textSecondary} />
-                <TextInput
-                  style={[styles.input, { color: theme.text }]}
-                  value={marketName}
-                  onChangeText={setMarketName}
-                  placeholder="Ex: Supermercado Boa Vista"
-                  placeholderTextColor={theme.textSecondary}
-                />
+              <View style={[styles.tabRow, { backgroundColor: theme.inputBg, borderColor: theme.border, marginBottom: 14 }]}>
+                {(['register', 'login'] as const).map((mode) => (
+                  <TouchableOpacity
+                    key={mode}
+                    style={[styles.tabBtn, accountMode === mode && { backgroundColor: theme.primary }]}
+                    onPress={() => { setAccountMode(mode); setError(''); }}
+                  >
+                    <Text style={[styles.tabText, { color: accountMode === mode ? theme.primaryText : theme.textSecondary }]}>
+                      {mode === 'register' ? 'Criar conta' : 'Entrar'}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
               </View>
 
-              <Text style={[styles.label, { color: theme.textSecondary, marginTop: 12 }]}>
-                BAIRRO / UNIDADE
-              </Text>
-              <View style={[styles.inputBox, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
-                <Ionicons name="location-outline" size={18} color={theme.textSecondary} />
-                <TextInput
-                  style={[styles.input, { color: theme.text }]}
-                  value={neighborhood}
-                  onChangeText={setNeighborhood}
-                  placeholder="Ex: Centro"
-                  placeholderTextColor={theme.textSecondary}
-                />
-              </View>
+              {accountMode === 'register' && <>
+                <Text style={[styles.label, { color: theme.textSecondary }]}>NOME DO MERCADO *</Text>
+                <View style={[styles.inputBox, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
+                  <Ionicons name="storefront-outline" size={18} color={theme.textSecondary} />
+                  <TextInput
+                    style={[styles.input, { color: theme.text }]}
+                    value={marketName}
+                    onChangeText={setMarketName}
+                    placeholder="Ex: Supermercado Boa Vista"
+                    placeholderTextColor={theme.textSecondary}
+                  />
+                </View>
+
+                <Text style={[styles.label, { color: theme.textSecondary, marginTop: 12 }]}>BAIRRO / UNIDADE</Text>
+                <View style={[styles.inputBox, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
+                  <Ionicons name="location-outline" size={18} color={theme.textSecondary} />
+                  <TextInput
+                    style={[styles.input, { color: theme.text }]}
+                    value={neighborhood}
+                    onChangeText={setNeighborhood}
+                    placeholder="Ex: Centro"
+                    placeholderTextColor={theme.textSecondary}
+                  />
+                </View>
+
+                <Text style={[styles.label, { color: theme.textSecondary, marginTop: 12 }]}>NOME DO GERENTE *</Text>
+                <View style={[styles.inputBox, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
+                  <Ionicons name="person-outline" size={18} color={theme.textSecondary} />
+                  <TextInput
+                    style={[styles.input, { color: theme.text }]}
+                    value={managerName}
+                    onChangeText={setManagerName}
+                    placeholder="Ex: João Silva"
+                    placeholderTextColor={theme.textSecondary}
+                  />
+                </View>
+              </>}
 
               <Text style={[styles.label, { color: theme.textSecondary, marginTop: 12 }]}>
-                NOME DO GERENTE *
-              </Text>
-              <View style={[styles.inputBox, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
-                <Ionicons name="person-outline" size={18} color={theme.textSecondary} />
-                <TextInput
-                  style={[styles.input, { color: theme.text }]}
-                  value={managerName}
-                  onChangeText={setManagerName}
-                  placeholder="Ex: João Silva"
-                  placeholderTextColor={theme.textSecondary}
-                />
-              </View>
-
-              <Text style={[styles.label, { color: theme.textSecondary, marginTop: 12 }]}>
-                E-MAIL CORPORATIVO
+                E-MAIL {accountMode === 'register' ? 'CORPORATIVO' : 'DA CONTA'} *
               </Text>
               <View style={[styles.inputBox, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
                 <Ionicons name="mail-outline" size={18} color={theme.textSecondary} />
@@ -213,14 +234,14 @@ export const TelaLogin: React.FC<TelaLoginProps> = ({
                 />
               </View>
 
-              <Text style={[styles.label, { color: theme.textSecondary, marginTop: 12 }]}>SENHA *</Text>
+              <Text style={[styles.label, { color: theme.textSecondary, marginTop: 12 }]}>PALAVRA-PASSE *</Text>
               <View style={[styles.inputBox, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
                 <Ionicons name="lock-closed-outline" size={18} color={theme.textSecondary} />
                 <TextInput
                   style={[styles.input, { color: theme.text }]}
                   value={customPassword}
                   onChangeText={setCustomPassword}
-                  placeholder="Crie ou digite sua senha"
+                  placeholder={accountMode === 'register' ? 'Mínimo de 8 caracteres' : 'Introduza a sua palavra-passe'}
                   placeholderTextColor={theme.textSecondary}
                   secureTextEntry={!showPassword}
                 />
@@ -278,12 +299,13 @@ export const TelaLogin: React.FC<TelaLoginProps> = ({
             activeOpacity={0.85}
           >
             <Text style={[styles.loginButtonText, { color: theme.primaryText }]}>
-              {loginMode === 'custom' ? 'Acessar Meu Mercado' : 'Entrar (Demo)'}
+              {submitting ? 'Aguarde…' : loginMode === 'custom' ? (accountMode === 'register' ? 'Criar conta do mercado' : 'Entrar no mercado') : 'Entrar (Demo)'}
             </Text>
+            {submitting && <ActivityIndicator color={theme.primaryText} style={{ marginLeft: 8 }} />}
           </TouchableOpacity>
 
           {loginMode === 'demo' && (
-            <Text style={[styles.demoHint, { color: theme.textSecondary }]}>
+            <Text style={[styles.demoHint, { color: theme.textSecondary }]}> 
               Demo padrão: gerente / 1234 (Mercado São Jorge)
             </Text>
           )}
