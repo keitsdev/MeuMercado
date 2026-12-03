@@ -29,6 +29,7 @@ No telemóvel físico, `localhost` aponta para o próprio telemóvel: defina `EX
 
 1. Crie um projecto Supabase.
 2. Abra **SQL Editor** e execute todo o conteúdo de [`sql/schema.sql`](./sql/schema.sql).
+   O script cria as tabelas portuguesas esperadas pelo backend. Se já tiver tabelas inglesas/dados no projecto, não execute como se fosse uma migração: faça primeiro backup e prepare uma migração explícita.
 3. Copie o URL e as chaves do projecto (a `service_role` está nas definições de API) para `backend/.env`:
 
 ```dotenv
@@ -42,7 +43,7 @@ SUPABASE_SERVICE_ROLE_KEY=<service-role-secret>
 
 4. Reinicie a API e confirme que `/api/health` indica `supabase`.
 
-A `SUPABASE_SERVICE_ROLE_KEY` **é segredo de servidor**: não a coloque em `.env` da raiz Expo, `EXPO_PUBLIC_*`, código do app, Git ou distribuição mobile. A API verifica o token Supabase recebido e faz consultas filtradas pelo `store_id`; a base tem RLS como defesa adicional. Em produção, substitua `FRONTEND_ORIGIN=*` pelos domínios permitidos e configure TLS, backups, monitorização e limites apropriados.
+A `SUPABASE_SERVICE_ROLE_KEY` **é segredo de servidor**: não a coloque em `.env` da raiz Expo, `EXPO_PUBLIC_*`, código do app, Git ou distribuição mobile. O backend converte os nomes portugueses do banco para o contrato interno da aplicação e filtra as consultas por `estabelecimento_id`; a base também tem RLS para acessos feitos com utilizadores autenticados. A `service_role` contorna RLS e só pode permanecer no servidor. Em produção, substitua `FRONTEND_ORIGIN=*` pelos domínios permitidos e configure TLS, backups, monitorização e limites apropriados.
 
 O registo de conta usa `auth.admin.createUser` e confirma o e-mail de imediato para permitir o primeiro acesso no protótipo. Antes de disponibilizar publicamente, deve-se implementar verificação por e-mail e recuperação de palavra-passe.
 
@@ -60,13 +61,17 @@ O registo de conta usa `auth.admin.createUser` e confirma o e-mail de imediato p
 
 As rotas privadas aceitam `Authorization: Bearer <access_token>`. As palavras-passe não são guardadas em tabelas próprias: ficam sob gestão de Supabase Auth; no modo de memória é usado `scrypt` para o teste local.
 
+## Tabelas Supabase usadas pelo backend
+
+O schema em `sql/schema.sql` usa `estabelecimentos`, `perfis`, `preferencias_estabelecimento`, `produtos`, `alertas`, `comunicados`, `movimentos_stock`, `vendas` e `itens_venda`. A tabela `auth.users` é fornecida pelo Supabase Auth. `src/db.js` mapeia as colunas portuguesas (por exemplo, `stock_atual` e `preco_venda`) para os nomes camelCase que o frontend já utiliza. A função RPC `public.ajustar_stock` regista o movimento e, para uma saída, a venda e respectivo artigo numa operação transaccional.
+
 ## Organização dos ficheiros
 
 - `src/server.js`: arranque HTTP, porta e encerramento gracioso.
 - `src/app.js`: middlewares, rotas REST, validação de pedidos, limitação de tentativas de autenticação e tratamento de erros.
 - `src/config.js`: leitura de variáveis, selecção do fornecedor e recusa de iniciar em produção sem Supabase.
-- `src/db.js`: camada de acesso a dados, autenticação Supabase, serialização entre nomes camelCase do app e colunas SQL, isolamento por loja e alternativa em memória.
+- `src/db.js`: camada de acesso a dados, autenticação Supabase, serialização entre nomes camelCase do app e colunas portuguesas, isolamento por estabelecimento e alternativa em memória.
 - `src/memoryStore.js`: repositório descartável de desenvolvimento, com amostras para permitir testar sem uma conta Supabase.
 - `sql/schema.sql`: tabelas, índices, RLS, geração de estado/alertas e RPC transaccional para movimentos de stock.
 
-A sessão permanece em memória no app e não é restaurada automaticamente após fechar/recarregar a aplicação. As saídas registadas pelo leitor já geram linhas em `sales`/`sale_items`, mas a tela de relatórios permanece demonstrativa e ainda não lê os totais reais nem oferece recolha de cliente/meio de pagamento. Os alertas de validade não têm tarefa agendada de geração; os exemplos iniciais de alertas são usados apenas no modo de memória.
+A sessão permanece em memória no app e não é restaurada automaticamente após fechar/recarregar a aplicação. As saídas registadas pelo leitor já geram linhas em `vendas`/`itens_venda`, mas a tela de relatórios permanece demonstrativa e ainda não lê os totais reais nem oferece recolha de cliente/meio de pagamento. Os alertas de validade não têm tarefa agendada de geração; os exemplos iniciais de alertas são usados apenas no modo de memória.

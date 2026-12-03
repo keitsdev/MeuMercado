@@ -2,6 +2,7 @@ const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
+const { createClient } = require('@supabase/supabase-js');
 const config = require('./config');
 const db = require('./db');
 
@@ -52,9 +53,27 @@ const authenticate = asyncRoute(async (req, res, next) => {
   next();
 });
 
-app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'meumercado-api', database: config.hasSupabaseConfig ? 'supabase' : 'memory', environment: config.nodeEnv });
-});
+app.get('/api/health', asyncRoute(async (_req, res) => {
+  let connected = false;
+
+  if (config.hasSupabaseConfig) {
+    const supabaseCheck = createClient(
+      process.env.SUPABASE_URL,
+      process.env.SUPABASE_SERVICE_ROLE_KEY,
+      { auth: { autoRefreshToken: false, persistSession: false } },
+    );
+    const { error } = await supabaseCheck.from('estabelecimentos').select('id').limit(1);
+    connected = !error;
+  }
+
+  res.json({
+    ok: true,
+    service: 'meumercado-api',
+    database: config.hasSupabaseConfig ? 'supabase' : 'memory',
+    connected,
+    environment: config.nodeEnv,
+  });
+}));
 
 app.post('/api/auth/register', authLimiter, asyncRoute(async (req, res) => {
   const input = {
