@@ -13,188 +13,192 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { AppTheme } from './temas';
 import { StoreSession, ThemeMode } from './types';
-import { AppSnapshot, authenticate } from './api';
+import { supabase } from './supabase';
+import { fetchUserSession } from './supabaseservices';
 
 interface TelaLoginProps {
   theme: AppTheme;
   themeMode: ThemeMode;
   onToggleTheme: (mode: ThemeMode) => void;
-  onLogin: (session: StoreSession, snapshot?: AppSnapshot) => void;
+  onLoginSuccess: (session: StoreSession) => void;
 }
 
 export const TelaLogin: React.FC<TelaLoginProps> = ({
   theme,
   themeMode,
   onToggleTheme,
-  onLogin,
+  onLoginSuccess,
 }) => {
-  const [loginMode, setLoginMode] = useState<'demo' | 'custom'>('custom');
-  const [accountMode, setAccountMode] = useState<'register' | 'login'>('register');
-  const [submitting, setSubmitting] = useState(false);
-
-  const [username, setUsername] = useState('gerente');
-  const [password, setPassword] = useState('1234');
-
-  const [marketName, setMarketName] = useState('');
-  const [neighborhood, setNeighborhood] = useState('');
-  const [managerName, setManagerName] = useState('');
+  const [isRegisterMode, setIsRegisterMode] = useState(false);
+  const [marketName, setMarketName] = useState('Supermercado Bom Preço');
+  const [neighborhood, setNeighborhood] = useState('Centro');
+  const [managerName, setManagerName] = useState('Carlos Mendes');
   const [email, setEmail] = useState('');
-  const [customPassword, setCustomPassword] = useState('');
-
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
-  const handleLogin = async () => {
-    if (submitting) return;
-    if (loginMode === 'demo') {
-      if (!username.trim() || !password.trim()) {
-        setError('Preencha usuário e senha.');
-        return;
-      }
-      setError('');
-      onLogin({
-        marketName: 'Mercado São Jorge',
-        neighborhood: 'Vila Operária',
-        managerName: username.trim() === 'gerente' ? 'Gerente' : username.trim(),
-        email: `${username.trim().toLowerCase().replace(/\s+/g, '.')}@saojorge.com`,
-        isDemo: true,
-      });
+  const handleSubmit = async () => {
+    setErrorMsg('');
+    if (!email.trim() || !password.trim()) {
+      setErrorMsg('Preencha o e-mail e a senha para continuar.');
       return;
     }
 
-    if (!email.trim() || !customPassword.trim() || (accountMode === 'register' && (!marketName.trim() || !managerName.trim()))) {
-      setError(accountMode === 'register'
-        ? 'Preencha o nome do mercado, o nome do gerente, o e-mail e a palavra-passe.'
-        : 'Preencha o e-mail e a palavra-passe.');
-      return;
-    }
-    setError('');
-    setSubmitting(true);
+    setLoading(true);
     try {
-      const snapshot = await authenticate(accountMode, {
-        marketName: marketName.trim(),
-        neighborhood: neighborhood.trim(),
-        managerName: managerName.trim(),
-        email: email.trim(),
-        password: customPassword,
-      });
-      onLogin(snapshot.session, snapshot);
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Não foi possível autenticar.');
+      if (isRegisterMode) {
+        if (!marketName.trim() || !managerName.trim()) {
+          setErrorMsg('Informe o nome do mercado e do gerente.');
+          setLoading(false);
+          return;
+        }
+
+        const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
+          email: email.trim(),
+          password,
+        });
+
+        if (signUpError) throw signUpError;
+        if (!signUpData.user) {
+          throw new Error('Verifique seu e-mail para confirmar o cadastro.');
+        }
+
+        const { error: rpcError } = await supabase.rpc('cadastrar_novo_estabelecimento', {
+          p_nome_mercado: marketName.trim(),
+          p_bairro: neighborhood.trim() || 'Matriz',
+          p_nome_gerente: managerName.trim(),
+          p_email: email.trim(),
+        });
+
+        if (rpcError) throw rpcError;
+
+        const sessionData = await fetchUserSession(signUpData.user.id);
+        if (sessionData) {
+          onLoginSuccess(sessionData);
+        }
+      } else {
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: email.trim(),
+          password,
+        });
+
+        if (error) throw error;
+        if (!data.user) throw new Error('Não foi possível iniciar a sessão.');
+
+        const sessionData = await fetchUserSession(data.user.id);
+        if (!sessionData) {
+          throw new Error('Perfil do estabelecimento não encontrado para este usuário.');
+        }
+
+        onLoginSuccess(sessionData);
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erro ao autenticar no Supabase.');
     } finally {
-      setSubmitting(false);
+      setLoading(false);
     }
   };
 
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       style={[styles.container, { backgroundColor: theme.background }]}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <View style={styles.topThemeBar}>
-        <TouchableOpacity
-          style={[styles.themeChip, { backgroundColor: theme.card, borderColor: theme.border }]}
-          onPress={() => onToggleTheme(themeMode === 'dark' ? 'light' : 'dark')}
-        >
-          <Ionicons
-            name={themeMode === 'dark' ? 'color-palette-outline' : 'moon-outline'}
-            size={16}
-            color={theme.primary}
-          />
-          <Text style={[styles.themeChipText, { color: theme.text }]}>
-            {themeMode === 'dark' ? 'Mudar para Roxo-Claro' : 'Mudar para Roxo Escuro'}
-          </Text>
-        </TouchableOpacity>
-      </View>
-
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        <View style={[styles.cardWrapper, { backgroundColor: theme.card, borderColor: theme.border }]}>
-          {/* Logo */}
-          <View style={[styles.logoBox, { backgroundColor: theme.primary }]}>
-            <Ionicons name="storefront" size={30} color={theme.primaryText} />
+        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+          <View style={styles.headerRow}>
+            <View style={[styles.brandBadge, { backgroundColor: theme.primary }]}>
+              <Ionicons name="storefront" size={24} color={theme.primaryText} />
+            </View>
+            <View style={styles.themeSwitcher}>
+              <TouchableOpacity
+                style={[
+                  styles.themeChip,
+                  {
+                    backgroundColor: themeMode === 'dark' ? theme.primary : theme.inputBg,
+                    borderColor: theme.border,
+                  },
+                ]}
+                onPress={() => onToggleTheme('dark')}
+              >
+                <Ionicons
+                  name="moon"
+                  size={14}
+                  color={themeMode === 'dark' ? theme.primaryText : theme.textSecondary}
+                />
+                <Text
+                  style={[
+                    styles.themeChipText,
+                    { color: themeMode === 'dark' ? theme.primaryText : theme.textSecondary },
+                  ]}
+                >
+                  Escuro
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.themeChip,
+                  {
+                    backgroundColor: themeMode === 'light' ? theme.primary : theme.inputBg,
+                    borderColor: theme.border,
+                  },
+                ]}
+                onPress={() => onToggleTheme('light')}
+              >
+                <Ionicons
+                  name="sunny"
+                  size={14}
+                  color={themeMode === 'light' ? theme.primaryText : theme.textSecondary}
+                />
+                <Text
+                  style={[
+                    styles.themeChipText,
+                    { color: themeMode === 'light' ? theme.primaryText : theme.textSecondary },
+                  ]}
+                >
+                  Claro
+                </Text>
+              </TouchableOpacity>
+            </View>
           </View>
 
           <Text style={[styles.title, { color: theme.text }]}>Meu Mercado</Text>
           <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
-            Gestão do seu negócio mais simples e eficiente do que nunca.
+            {isRegisterMode
+              ? 'Crie a conta do seu estabelecimento no Supabase.'
+              : 'Acesse o painel de gestão de estoque e relatórios.'}
           </Text>
 
-          <View style={[styles.tabRow, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
-            <TouchableOpacity
-              style={[
-                styles.tabBtn,
-                loginMode === 'custom' && { backgroundColor: theme.primary },
-              ]}
-              onPress={() => {
-                setLoginMode('custom');
-                setError('');
-              }}
-            >
-              <Text
-                style={[
-                  styles.tabText,
-                  { color: loginMode === 'custom' ? theme.primaryText : theme.textSecondary },
-                ]}
-              >
-                Meu Mercado
-              </Text>
-            </TouchableOpacity>
+          {errorMsg ? (
+            <View style={[styles.errorBox, { backgroundColor: `${theme.danger}22`, borderColor: theme.danger }]}>
+              <Ionicons name="alert-circle" size={16} color={theme.danger} />
+              <Text style={[styles.errorText, { color: theme.danger }]}>{errorMsg}</Text>
+            </View>
+          ) : null}
 
-            <TouchableOpacity
-              style={[
-                styles.tabBtn,
-                loginMode === 'demo' && { backgroundColor: theme.primary },
-              ]}
-              onPress={() => {
-                setLoginMode('demo');
-                setError('');
-              }}
-            >
-              <Text
-                style={[
-                  styles.tabText,
-                  { color: loginMode === 'demo' ? theme.primaryText : theme.textSecondary },
-                ]}
-              >
-                Acesso Demo
-              </Text>
-            </TouchableOpacity>
-          </View>
-
-          {loginMode === 'custom' ? (
-            <View style={styles.form}>
-              <View style={[styles.tabRow, { backgroundColor: theme.inputBg, borderColor: theme.border, marginBottom: 14 }]}>
-                {(['register', 'login'] as const).map((mode) => (
-                  <TouchableOpacity
-                    key={mode}
-                    style={[styles.tabBtn, accountMode === mode && { backgroundColor: theme.primary }]}
-                    onPress={() => { setAccountMode(mode); setError(''); }}
-                  >
-                    <Text style={[styles.tabText, { color: accountMode === mode ? theme.primaryText : theme.textSecondary }]}>
-                      {mode === 'register' ? 'Criar conta' : 'Entrar'}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-
-              {accountMode === 'register' && <>
-                <Text style={[styles.label, { color: theme.textSecondary }]}>NOME DO MERCADO *</Text>
-                <View style={[styles.inputBox, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
-                  <Ionicons name="storefront-outline" size={18} color={theme.textSecondary} />
+          <View style={styles.form}>
+            {isRegisterMode && (
+              <>
+                <Text style={[styles.label, { color: theme.textSecondary }]}>NOME DO MERCADO</Text>
+                <View style={[styles.inputWrapper, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
+                  <Ionicons name="business-outline" size={18} color={theme.textSecondary} />
                   <TextInput
                     style={[styles.input, { color: theme.text }]}
                     value={marketName}
                     onChangeText={setMarketName}
-                    placeholder="Ex: Supermercado Boa Vista"
+                    placeholder="Ex: Mercado Central"
                     placeholderTextColor={theme.textSecondary}
                   />
                 </View>
 
-                <Text style={[styles.label, { color: theme.textSecondary, marginTop: 12 }]}>BAIRRO / UNIDADE</Text>
-                <View style={[styles.inputBox, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
+                <Text style={[styles.label, { color: theme.textSecondary }]}>BAIRRO / UNIDADE</Text>
+                <View style={[styles.inputWrapper, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
                   <Ionicons name="location-outline" size={18} color={theme.textSecondary} />
                   <TextInput
                     style={[styles.input, { color: theme.text }]}
@@ -205,110 +209,86 @@ export const TelaLogin: React.FC<TelaLoginProps> = ({
                   />
                 </View>
 
-                <Text style={[styles.label, { color: theme.textSecondary, marginTop: 12 }]}>NOME DO GERENTE *</Text>
-                <View style={[styles.inputBox, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
+                <Text style={[styles.label, { color: theme.textSecondary }]}>NOME DO GERENTE</Text>
+                <View style={[styles.inputWrapper, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
                   <Ionicons name="person-outline" size={18} color={theme.textSecondary} />
                   <TextInput
                     style={[styles.input, { color: theme.text }]}
                     value={managerName}
                     onChangeText={setManagerName}
-                    placeholder="Ex: João Silva"
+                    placeholder="Seu nome completo"
                     placeholderTextColor={theme.textSecondary}
                   />
                 </View>
-              </>}
+              </>
+            )}
 
-              <Text style={[styles.label, { color: theme.textSecondary, marginTop: 12 }]}>
-                E-MAIL {accountMode === 'register' ? 'CORPORATIVO' : 'DA CONTA'} *
+            <Text style={[styles.label, { color: theme.textSecondary }]}>E-MAIL DE ACESSO</Text>
+            <View style={[styles.inputWrapper, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
+              <Ionicons name="mail-outline" size={18} color={theme.textSecondary} />
+              <TextInput
+                style={[styles.input, { color: theme.text }]}
+                value={email}
+                onChangeText={setEmail}
+                keyboardType="email-address"
+                autoCapitalize="none"
+                placeholder="gerente@mercado.com.br"
+                placeholderTextColor={theme.textSecondary}
+              />
+            </View>
+
+            <Text style={[styles.label, { color: theme.textSecondary }]}>SENHA</Text>
+            <View style={[styles.inputWrapper, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
+              <Ionicons name="lock-closed-outline" size={18} color={theme.textSecondary} />
+              <TextInput
+                style={[styles.input, { color: theme.text }]}
+                value={password}
+                onChangeText={setPassword}
+                secureTextEntry={!showPassword}
+                placeholder="••••••••"
+                placeholderTextColor={theme.textSecondary}
+              />
+              <TouchableOpacity onPress={() => setShowPassword(!showPassword)}>
+                <Ionicons
+                  name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+                  size={18}
+                  color={theme.textSecondary}
+                />
+              </TouchableOpacity>
+            </View>
+
+            <TouchableOpacity
+              style={[styles.loginButton, { backgroundColor: theme.primary, opacity: loading ? 0.7 : 1 }]}
+              onPress={handleSubmit}
+              disabled={loading}
+              activeOpacity={0.85}
+            >
+              {loading ? (
+                <ActivityIndicator color={theme.primaryText} />
+              ) : (
+                <>
+                  <Text style={[styles.loginButtonText, { color: theme.primaryText }]}>
+                    {isRegisterMode ? 'Criar Conta e Entrar' : 'Entrar no Painel'}
+                  </Text>
+                  <Ionicons name="arrow-forward" size={18} color={theme.primaryText} />
+                </>
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.switchModeBtn}
+              onPress={() => {
+                setErrorMsg('');
+                setIsRegisterMode(!isRegisterMode);
+              }}
+            >
+              <Text style={{ color: theme.primary, fontSize: 13, fontWeight: '700' }}>
+                {isRegisterMode
+                  ? 'Já tenho conta • Fazer Login'
+                  : 'Primeiro acesso? Cadastrar Estabelecimento'}
               </Text>
-              <View style={[styles.inputBox, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
-                <Ionicons name="mail-outline" size={18} color={theme.textSecondary} />
-                <TextInput
-                  style={[styles.input, { color: theme.text }]}
-                  value={email}
-                  onChangeText={setEmail}
-                  placeholder="joao@seumercado.com"
-                  placeholderTextColor={theme.textSecondary}
-                  keyboardType="email-address"
-                  autoCapitalize="none"
-                />
-              </View>
-
-              <Text style={[styles.label, { color: theme.textSecondary, marginTop: 12 }]}>PALAVRA-PASSE *</Text>
-              <View style={[styles.inputBox, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
-                <Ionicons name="lock-closed-outline" size={18} color={theme.textSecondary} />
-                <TextInput
-                  style={[styles.input, { color: theme.text }]}
-                  value={customPassword}
-                  onChangeText={setCustomPassword}
-                  placeholder={accountMode === 'register' ? 'Mínimo de 8 caracteres' : 'Introduza a sua palavra-passe'}
-                  placeholderTextColor={theme.textSecondary}
-                  secureTextEntry={!showPassword}
-                />
-                <TouchableOpacity onPress={() => setShowPassword(!showPassword)}>
-                  <Ionicons
-                    name={showPassword ? 'eye-off-outline' : 'eye-outline'}
-                    size={18}
-                    color={theme.textSecondary}
-                  />
-                </TouchableOpacity>
-              </View>
-            </View>
-          ) : (
-            <View style={styles.form}>
-              <Text style={[styles.label, { color: theme.textSecondary }]}>USUÁRIO</Text>
-              <View style={[styles.inputBox, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
-                <Ionicons name="person-outline" size={18} color={theme.textSecondary} />
-                <TextInput
-                  style={[styles.input, { color: theme.text }]}
-                  value={username}
-                  onChangeText={setUsername}
-                  placeholder="Digite seu usuário"
-                  placeholderTextColor={theme.textSecondary}
-                  autoCapitalize="none"
-                />
-              </View>
-
-              <Text style={[styles.label, { color: theme.textSecondary, marginTop: 14 }]}>SENHA</Text>
-              <View style={[styles.inputBox, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
-                <Ionicons name="lock-closed-outline" size={18} color={theme.textSecondary} />
-                <TextInput
-                  style={[styles.input, { color: theme.text }]}
-                  value={password}
-                  onChangeText={setPassword}
-                  placeholder="••••••"
-                  placeholderTextColor={theme.textSecondary}
-                  secureTextEntry={!showPassword}
-                />
-                <TouchableOpacity onPress={() => setShowPassword(!showPassword)}>
-                  <Ionicons
-                    name={showPassword ? 'eye-off-outline' : 'eye-outline'}
-                    size={18}
-                    color={theme.textSecondary}
-                  />
-                </TouchableOpacity>
-              </View>
-            </View>
-          )}
-
-          {error ? <Text style={[styles.errorText, { color: theme.danger }]}>{error}</Text> : null}
-
-          <TouchableOpacity
-            style={[styles.loginButton, { backgroundColor: theme.primary }]}
-            onPress={handleLogin}
-            activeOpacity={0.85}
-          >
-            <Text style={[styles.loginButtonText, { color: theme.primaryText }]}>
-              {submitting ? 'Aguarde…' : loginMode === 'custom' ? (accountMode === 'register' ? 'Criar conta do mercado' : 'Entrar no mercado') : 'Entrar (Demo)'}
-            </Text>
-            {submitting && <ActivityIndicator color={theme.primaryText} style={{ marginLeft: 8 }} />}
-          </TouchableOpacity>
-
-          {loginMode === 'demo' && (
-            <Text style={[styles.demoHint, { color: theme.textSecondary }]}> 
-              Demo padrão: gerente / 1234 (Mercado São Jorge)
-            </Text>
-          )}
+            </TouchableOpacity>
+          </View>
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -316,120 +296,80 @@ export const TelaLogin: React.FC<TelaLoginProps> = ({
 };
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-  topThemeBar: {
-    width: '100%',
-    alignItems: 'flex-end',
-    paddingHorizontal: 20,
-    paddingTop: 16,
-  },
-  themeChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 20,
-    borderWidth: 1,
-    gap: 8,
-  },
-  themeChipText: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
+  container: { flex: 1 },
   scrollContent: {
     flexGrow: 1,
     justifyContent: 'center',
     alignItems: 'center',
     padding: 20,
   },
-  cardWrapper: {
+  card: {
     width: '100%',
-    maxWidth: 420,
-    alignItems: 'center',
-    padding: 26,
-    borderRadius: 18,
-    borderWidth: 1,
-  },
-  logoBox: {
-    width: 60,
-    height: 60,
+    maxWidth: 440,
     borderRadius: 16,
+    borderWidth: 1,
+    padding: 24,
+  },
+  headerRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 18,
+  },
+  brandBadge: {
+    width: 46,
+    height: 46,
+    borderRadius: 12,
     justifyContent: 'center',
     alignItems: 'center',
-    marginBottom: 14,
   },
-  title: {
-    fontSize: 24,
-    fontWeight: '700',
-    marginBottom: 4,
-  },
-  subtitle: {
-    fontSize: 13,
-    textAlign: 'center',
-    marginBottom: 20,
-  },
-  tabRow: {
+  themeSwitcher: { flexDirection: 'row', gap: 8 },
+  themeChip: {
     flexDirection: 'row',
-    width: '100%',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 20,
+    borderWidth: 1,
+    gap: 5,
+  },
+  themeChipText: { fontSize: 12, fontWeight: '600' },
+  title: { fontSize: 24, fontWeight: '700', marginBottom: 4 },
+  subtitle: { fontSize: 13, lineHeight: 19, marginBottom: 18 },
+  errorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 10,
     borderRadius: 10,
     borderWidth: 1,
-    padding: 4,
-    marginBottom: 20,
+    marginBottom: 14,
+    gap: 8,
   },
-  tabBtn: {
-    flex: 1,
-    paddingVertical: 8,
-    borderRadius: 7,
-    alignItems: 'center',
-  },
-  tabText: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  form: {
-    width: '100%',
-  },
-  label: {
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 0.7,
-    marginBottom: 6,
-  },
-  inputBox: {
+  errorText: { flex: 1, fontSize: 12, fontWeight: '600' },
+  form: { gap: 10 },
+  label: { fontSize: 11, fontWeight: '700', letterSpacing: 0.6, marginTop: 2 },
+  inputWrapper: {
     flexDirection: 'row',
     alignItems: 'center',
     borderWidth: 1,
     borderRadius: 10,
     paddingHorizontal: 12,
-    height: 44,
+    height: 46,
     gap: 10,
   },
-  input: {
-    flex: 1,
-    fontSize: 14,
-  },
-  errorText: {
-    fontSize: 12,
-    marginTop: 10,
-    textAlign: 'center',
-  },
+  input: { flex: 1, fontSize: 14 },
   loginButton: {
-    width: '100%',
-    height: 46,
+    flexDirection: 'row',
+    height: 48,
     borderRadius: 10,
     justifyContent: 'center',
     alignItems: 'center',
-    marginTop: 22,
-  },
-  loginButtonText: {
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  demoHint: {
-    fontSize: 12,
-    textAlign: 'center',
     marginTop: 12,
+    gap: 8,
+  },
+  loginButtonText: { fontSize: 15, fontWeight: '700' },
+  switchModeBtn: {
+    alignItems: 'center',
+    paddingVertical: 10,
   },
 });

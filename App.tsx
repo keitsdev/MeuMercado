@@ -1,33 +1,26 @@
-import React, { useState } from 'react';
-import { Alert } from 'react-native';
+import React, { useState, useEffect } from 'react';
+import { View, ActivityIndicator, Alert } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import { getTheme } from './src/temas';
+import { THEMES } from './src/temas';
 import {
-  ScreenName,
   ThemeMode,
+  ScreenName,
   StoreSession,
   Product,
   AlertItem,
   Announcement,
 } from './src/types';
+import { supabase } from './src/supabase';
 import {
-  INITIAL_PRODUCTS,
-  INITIAL_ALERTS,
-  INITIAL_ANNOUNCEMENTS,
-} from './src/mockData';
-import {
-  AppSnapshot,
-  loadSnapshot,
-  saveProduct,
-  deleteProduct,
-  adjustStock,
-  resolveAlert,
-  resolveAllAlerts,
-  createAnnouncement,
-  toggleAnnouncementPin,
-  deleteAnnouncement,
-  updateStoreProfile,
-} from './src/api';
+  fetchUserSession,
+  loadStoreData,
+  upsertProductDb,
+  deleteProductDb,
+  adjustStockRpc,
+  resolveAlertDb,
+  createAnnouncementDb,
+  togglePinAnnouncementDb,
+} from './src/supabaseService';
 import { TelaLogin } from './src/TelaLogin';
 import { AppLayout } from './src/AppLayout';
 import { TelaInicio } from './src/telaInicio';
@@ -38,162 +31,150 @@ import { TelaAlertas } from './src/telaAlertas';
 import { TelaComunicados } from './src/telaComunicados';
 import { TelaConfiguracoes } from './src/telaConfiguracoes';
 
-function showBackendError(error: unknown) {
-  const message = error instanceof Error ? error.message : 'Não foi possível guardar as alterações.';
-  Alert.alert('Erro de comunicação', message);
-}
-
 export default function App() {
   const [themeMode, setThemeMode] = useState<ThemeMode>('dark');
   const [session, setSession] = useState<StoreSession | null>(null);
+  const [booting, setBooting] = useState(true);
   const [activeScreen, setActiveScreen] = useState<ScreenName>('Inicio');
 
-  const [products, setProducts] = useState<Product[]>(INITIAL_PRODUCTS);
-  const [alerts, setAlerts] = useState<AlertItem[]>(INITIAL_ALERTS);
-  const [announcements, setAnnouncements] = useState<Announcement[]>(INITIAL_ANNOUNCEMENTS);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [alerts, setAlerts] = useState<AlertItem[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
 
-  const theme = getTheme(themeMode);
-  const backendToken = session?.accessToken;
+  const theme = THEMES[themeMode];
 
-  const refreshData = async (token: string) => {
-    const snapshot = await loadSnapshot(token);
-    setProducts(snapshot.products);
-    setAlerts(snapshot.alerts);
-    setAnnouncements(snapshot.announcements);
+  const syncFromSupabase = async (estId: string) => {
+    const store = await loadStoreData(estId);
+    setProducts(store.products);
+    setAlerts(store.alerts);
+    setAnnouncements(store.announcements);
+    setThemeMode(store.themeMode);
   };
 
-  const handleLogin = (userSession: StoreSession, snapshot?: AppSnapshot) => {
-    setSession(userSession);
-    if (snapshot) {
-      setProducts(snapshot.products);
-      setAlerts(snapshot.alerts);
-      setAnnouncements(snapshot.announcements);
-    } else {
-      setProducts(INITIAL_PRODUCTS);
-      setAlerts(INITIAL_ALERTS);
-      setAnnouncements(INITIAL_ANNOUNCEMENTS);
+  // Verifica se já existe sessão ativa ao abrir/recarregar
+  useEffect(() => {
+    const checkSession = async () => {
+      try {
+        const { data } = await supabase.auth.getSession();
+        if (data.session?.user) {
+          const userSession = await fetchUserSession(data.session.user.id);
+          if (userSession?.estabelecimentoId) {
+            setSession(userSession);
+            await syncFromSupabase(userSession.estabelecimentoId);
+          }
+        }
+      } finally {
+        setBooting(false);
+      }
+    };
+
+    checkSession();
+  }, []);
+
+  const handleLoginSuccess = async (newSession: StoreSession) => {
+    setSession(newSession);
+    if (newSession.estabelecimentoId) {
+      await syncFromSupabase(newSession.estabelecimentoId);
     }
-    setActiveScreen('Inicio');
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    await supabase.auth.signOut();
     setSession(null);
-    setProducts(INITIAL_PRODUCTS);
-    setAlerts(INITIAL_ALERTS);
-    setAnnouncements(INITIAL_ANNOUNCEMENTS);
+    setProducts([]);
+    setAlerts([]);
+    setAnnouncements([]);
     setActiveScreen('Inicio');
   };
 
-  const handleSaveProduct = async (saved: Product) => {
-    if (!backendToken) {
-      setProducts((previous) => {
-        const exists = previous.some((product) => product.id === saved.id);
-        return exists ? previous.map((product) => product.id === saved.id ? saved : product) : [saved, ...previous];
-      });
-      return;
-    }
+  // Salvar ou editar produto no Supabase (e recarregar alertas gerados por trigger)
+  const handleSaveProduct = async (product: Product, isNew: boolean) => {
+    if (!session?.estabelecimentoId) return;
     try {
-      await saveProduct(backendToken, saved);
-      await refreshData(backendToken);
-    } catch (error) { showBackendError(error); }
+      await upsertProductDb(session.estabelecimentoId, product, isNew);
+      await syncFromSupabase(session.estabelecimentoId);
+    } catch (err: any) {
+      Alert.alert('Erro ao salvar produto', err?.message || 'Verifique os dados informados.');
+    }
   };
 
-  const handleDeleteProduct = async (id: string) => {
-    if (!backendToken) {
-      setProducts((previous) => previous.filter((product) => product.id !== id));
-      return;
-    }
+  // Excluir produto
+  const handleDeleteProduct = async (productId: string) => {
+    if (!session?.estabelecimentoId) return;
     try {
-      await deleteProduct(backendToken, id);
-      await refreshData(backendToken);
-    } catch (error) { showBackendError(error); }
+      await deleteProductDb(session.estabelecimentoId, productId);
+      setProducts((prev) => prev.filter((p) => p.id !== productId));
+    } catch (err: any) {
+      Alert.alert('Erro ao excluir', err?.message || 'Não foi possível excluir o produto.');
+    }
   };
 
+  // Ajustar estoque via RPC `ajustar_stock` (atualiza produto, movimento, venda e alertas)
   const handleAdjustStock = async (productId: string, delta: number) => {
-    if (!backendToken) {
-      setProducts((previous) => previous.map((product) => {
-        if (product.id !== productId) return product;
-        const stock = Math.max(0, product.stock + delta);
-        return { ...product, stock, status: stock === 0 ? 'Esgotado' : stock <= product.minStock ? 'Baixo' : 'Normal' };
-      }));
-      return;
-    }
+    if (!session?.estabelecimentoId || !session?.userId) return;
     try {
-      await adjustStock(backendToken, productId, delta);
-      await refreshData(backendToken);
-    } catch (error) { showBackendError(error); }
+      await adjustStockRpc(session.estabelecimentoId, session.userId, productId, delta);
+      await syncFromSupabase(session.estabelecimentoId);
+    } catch (err: any) {
+      Alert.alert('Erro na movimentação', err?.message || 'Não foi possível ajustar o estoque.');
+    }
   };
 
-  const handleResolveAlert = async (id: string) => {
-    if (!backendToken) {
-      setAlerts((previous) => previous.map((alert) => alert.id === id ? { ...alert, resolved: true } : alert));
-      return;
-    }
+  // Resolver alerta
+  const handleResolveAlert = async (alertId: string) => {
+    if (!session?.estabelecimentoId || !session?.userId) return;
     try {
-      await resolveAlert(backendToken, id);
-      await refreshData(backendToken);
-    } catch (error) { showBackendError(error); }
+      await resolveAlertDb(session.estabelecimentoId, session.userId, alertId);
+      setAlerts((prev) =>
+        prev.map((a) => (a.id === alertId ? { ...a, resolved: true } : a))
+      );
+    } catch (err: any) {
+      Alert.alert('Erro ao resolver alerta', err?.message);
+    }
   };
 
-  const handleResolveAllAlerts = async () => {
-    if (!backendToken) {
-      setAlerts((previous) => previous.map((alert) => ({ ...alert, resolved: true })));
-      return;
-    }
+  // Criar comunicado
+  const handleCreateAnnouncement = async (item: Omit<Announcement, 'id'>) => {
+    if (!session?.estabelecimentoId || !session?.userId) return;
     try {
-      await resolveAllAlerts(backendToken);
-      await refreshData(backendToken);
-    } catch (error) { showBackendError(error); }
+      await createAnnouncementDb(session.estabelecimentoId, session.userId, item);
+      await syncFromSupabase(session.estabelecimentoId);
+    } catch (err: any) {
+      Alert.alert('Erro ao publicar comunicado', err?.message);
+    }
   };
 
-  const handleAddAnnouncement = async (item: Announcement) => {
-    if (!backendToken) {
-      setAnnouncements((previous) => {
-        const base = item.pinned ? previous.map((announcement) => ({ ...announcement, pinned: false })) : previous;
-        return [item, ...base];
-      });
-      return;
-    }
+  // Fixar comunicado
+  const handleTogglePinAnnouncement = async (id: string) => {
+    if (!session?.estabelecimentoId) return;
+    const target = announcements.find((a) => a.id === id);
+    if (!target) return;
     try {
-      await createAnnouncement(backendToken, item);
-      await refreshData(backendToken);
-    } catch (error) { showBackendError(error); }
+      await togglePinAnnouncementDb(session.estabelecimentoId, id, !target.pinned);
+      await syncFromSupabase(session.estabelecimentoId);
+    } catch (err: any) {
+      Alert.alert('Erro ao fixar comunicado', err?.message);
+    }
   };
 
-  const handleTogglePin = async (id: string) => {
-    if (!backendToken) {
-      setAnnouncements((previous) => previous.map((item) =>
-        item.id === id ? { ...item, pinned: !item.pinned } : { ...item, pinned: false },
-      ));
-      return;
+  // Salvar preferência de tema no Supabase
+  const handleToggleTheme = async (mode: ThemeMode) => {
+    setThemeMode(mode);
+    if (session?.estabelecimentoId) {
+      await supabase
+        .from('preferencias_estabelecimento')
+        .update({ tema: mode === 'light' ? 'claro' : 'escuro' })
+        .eq('estabelecimento_id', session.estabelecimentoId);
     }
-    const current = announcements.find((item) => item.id === id);
-    if (!current) return;
-    try {
-      await toggleAnnouncementPin(backendToken, id, !current.pinned);
-      await refreshData(backendToken);
-    } catch (error) { showBackendError(error); }
   };
 
-  const handleDeleteAnnouncement = async (id: string) => {
-    if (!backendToken) {
-      setAnnouncements((previous) => previous.filter((item) => item.id !== id));
-      return;
-    }
-    try {
-      await deleteAnnouncement(backendToken, id);
-      await refreshData(backendToken);
-    } catch (error) { showBackendError(error); }
-  };
-
-  const handleUpdateSession = async (updated: StoreSession) => {
-    if (!backendToken) {
-      setSession(updated);
-      return;
-    }
-    const result = await updateStoreProfile(backendToken, updated);
-    setSession(result.session);
-  };
+  if (booting) {
+    return (
+      <View style={{ flex: 1, backgroundColor: theme.background, justifyContent: 'center', alignItems: 'center' }}>
+        <ActivityIndicator size="large" color={theme.primary} />
+      </View>
+    );
+  }
 
   if (!session) {
     return (
@@ -202,16 +183,16 @@ export default function App() {
         <TelaLogin
           theme={theme}
           themeMode={themeMode}
-          onToggleTheme={setThemeMode}
-          onLogin={handleLogin}
+          onToggleTheme={handleToggleTheme}
+          onLoginSuccess={handleLoginSuccess}
         />
       </>
     );
   }
 
-  const activeAlertsCount = alerts.filter((alert) => !alert.resolved).length;
-  const activeAnnouncementsCount = announcements.filter((announcement) => announcement.status === 'Ativo').length;
-  const pinnedAnnouncement = announcements.find((announcement) => announcement.pinned && announcement.status === 'Ativo');
+  const unresolvedAlertsCount = alerts.filter((a) => !a.resolved).length;
+  const activeAnnouncementsCount = announcements.filter((c) => c.status === 'Ativo').length;
+  const pinnedAnnouncement = announcements.find((c) => c.pinned && c.status === 'Ativo');
 
   return (
     <>
@@ -221,32 +202,48 @@ export default function App() {
         activeScreen={activeScreen}
         onSelectScreen={setActiveScreen}
         session={session}
-        alertsCount={activeAlertsCount}
+        alertsCount={unresolvedAlertsCount}
         announcementsCount={activeAnnouncementsCount}
         pinnedAnnouncement={pinnedAnnouncement}
         onLogout={handleLogout}
       >
         {activeScreen === 'Inicio' && (
-          <TelaInicio theme={theme} products={products} alerts={alerts} onNavigate={setActiveScreen} />
+          <TelaInicio
+            theme={theme}
+            session={session}
+            products={products}
+            alerts={alerts}
+            onNavigate={setActiveScreen}
+          />
         )}
 
         {activeScreen === 'Estoque' && (
-          <TelaEstoque theme={theme} products={products} onSaveProduct={handleSaveProduct} onDeleteProduct={handleDeleteProduct} />
+          <TelaEstoque
+            theme={theme}
+            products={products}
+            onSaveProduct={handleSaveProduct}
+            onDeleteProduct={handleDeleteProduct}
+          />
         )}
 
         {activeScreen === 'Escanear' && (
-          <TelaEscanear theme={theme} products={products} onAdjustStock={handleAdjustStock} onAddNewProduct={handleSaveProduct} />
+          <TelaEscanear
+            theme={theme}
+            products={products}
+            onAdjustStock={handleAdjustStock}
+            onAddNewProduct={(prod) => handleSaveProduct(prod, true)}
+          />
         )}
 
-        {activeScreen === 'Relatorios' && <TelaRelatorios theme={theme} />}
+        {activeScreen === 'Relatorios' && (
+          <TelaRelatorios theme={theme} products={products} />
+        )}
 
         {activeScreen === 'Alertas' && (
           <TelaAlertas
             theme={theme}
             alerts={alerts}
             onResolveAlert={handleResolveAlert}
-            onResolveAll={handleResolveAllAlerts}
-            onNavigate={setActiveScreen}
           />
         )}
 
@@ -254,9 +251,8 @@ export default function App() {
           <TelaComunicados
             theme={theme}
             announcements={announcements}
-            onAddAnnouncement={handleAddAnnouncement}
-            onTogglePin={handleTogglePin}
-            onDeleteAnnouncement={handleDeleteAnnouncement}
+            onCreateAnnouncement={handleCreateAnnouncement}
+            onTogglePin={handleTogglePinAnnouncement}
           />
         )}
 
@@ -264,9 +260,9 @@ export default function App() {
           <TelaConfiguracoes
             theme={theme}
             themeMode={themeMode}
-            onChangeTheme={setThemeMode}
+            onToggleTheme={handleToggleTheme}
             session={session}
-            onUpdateSession={handleUpdateSession}
+            onUpdateSession={(updated) => setSession(updated)}
           />
         )}
       </AppLayout>

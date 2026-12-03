@@ -1,3 +1,5 @@
+export type ThemeMode = 'dark' | 'light';
+
 export type ScreenName =
   | 'Inicio'
   | 'Estoque'
@@ -7,17 +9,16 @@ export type ScreenName =
   | 'Comunicados'
   | 'Configuracoes';
 
-export type ThemeMode = 'dark' | 'light';
-
 export interface StoreSession {
+  userId?: string;
+  estabelecimentoId?: string;
   marketName: string;
   neighborhood: string;
   managerName: string;
   email: string;
-  storeId?: string;
-  accessToken?: string;
-  isDemo?: boolean;
 }
+
+export type StockStatus = 'Normal' | 'Baixo' | 'Esgotado';
 
 export interface Product {
   id: string;
@@ -26,40 +27,33 @@ export interface Product {
   weightVolume: string;
   batch: string;
   expiry: string;
-  expiryWarning?: string;
   stock: number;
   minStock: number;
   costPrice: number;
   salePrice: number;
-  status: 'Normal' | 'Baixo' | 'Esgotado';
+  status: StockStatus;
 }
+
+export type AlertType = 'Estoque Baixo' | 'Esgotado' | 'Vencimento';
 
 export interface AlertItem {
   id: string;
-  type: 'Estoque Baixo' | 'Esgotado' | 'Vencimento';
+  type: AlertType;
   title: string;
   description: string;
-  timestamp: string;
+  date: string;
   resolved: boolean;
-  targetProductId?: string;
 }
+
+export type AnnouncementType = 'Promoção' | 'Aviso' | 'Validade' | 'Informativo';
 
 export interface Announcement {
   id: string;
-  type: 'Promoção' | 'Aviso' | 'Validade' | 'Informativo';
+  type: AnnouncementType;
   title: string;
   message: string;
-  date: string;
-  pinned?: boolean;
   badgeText?: string;
+  pinned: boolean;
   status: 'Ativo' | 'Inativo';
-}
-
-export interface SaleTransaction {
-  id: string;
   date: string;
-  customer: string;
-  items: string;
-  paymentMethod: 'PIX' | 'Crédito' | 'Débito' | 'Dinheiro';
-  total: number;
 }
