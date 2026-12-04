@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { View, ActivityIndicator, Alert } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import { THEMES } from './src/temas';
+import { temas } from './src/temas';
 import {
   ThemeMode,
   ScreenName,
@@ -20,7 +20,7 @@ import {
   resolveAlertDb,
   createAnnouncementDb,
   togglePinAnnouncementDb,
-} from './src/supabaseService';
+} from './src/supabaseservices';
 import { TelaLogin } from './src/TelaLogin';
 import { AppLayout } from './src/AppLayout';
 import { TelaInicio } from './src/telaInicio';
@@ -41,7 +41,7 @@ export default function App() {
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
 
-  const theme = THEMES[themeMode];
+  const theme = temas[themeMode];
 
   const syncFromSupabase = async (estId: string) => {
     const store = await loadStoreData(estId);
@@ -87,14 +87,43 @@ export default function App() {
     setActiveScreen('Inicio');
   };
 
-  // Salvar ou editar produto no Supabase (e recarregar alertas gerados por trigger)
-  const handleSaveProduct = async (product: Product, isNew: boolean) => {
+ const handleSaveProduct = async (product: Product) => {
     if (!session?.estabelecimentoId) return;
+    const isNew = !products.some((p) => p.id === product.id);
     try {
       await upsertProductDb(session.estabelecimentoId, product, isNew);
       await syncFromSupabase(session.estabelecimentoId);
     } catch (err: any) {
       Alert.alert('Erro ao salvar produto', err?.message || 'Verifique os dados informados.');
+    }
+  };
+
+  const handleResolveAllAlerts = async () => {
+    if (!session?.estabelecimentoId || !session?.userId) return;
+    const pendentes = alerts.filter((a) => !a.resolved);
+    try {
+      await Promise.all(
+        pendentes.map((a) =>
+          resolveAlertDb(session.estabelecimentoId!, session.userId!, a.id)
+        )
+      );
+      setAlerts((prev) => prev.map((a) => ({ ...a, resolved: true })));
+    } catch (err: any) {
+      Alert.alert('Erro ao resolver alertas', err?.message);
+    }
+  };
+
+  const handleDeleteAnnouncement = async (id: string) => {
+    if (!session?.estabelecimentoId) return;
+    try {
+      await supabase
+        .from('comunicados')
+        .delete()
+        .eq('id', id)
+        .eq('estabelecimento_id', session.estabelecimentoId);
+      setAnnouncements((prev) => prev.filter((a) => a.id !== id));
+    } catch (err: any) {
+      Alert.alert('Erro ao excluir comunicado', err?.message);
     }
   };
 
@@ -207,10 +236,9 @@ export default function App() {
         pinnedAnnouncement={pinnedAnnouncement}
         onLogout={handleLogout}
       >
-        {activeScreen === 'Inicio' && (
+      {activeScreen === 'Inicio' && (
           <TelaInicio
             theme={theme}
-            session={session}
             products={products}
             alerts={alerts}
             onNavigate={setActiveScreen}
@@ -231,19 +259,19 @@ export default function App() {
             theme={theme}
             products={products}
             onAdjustStock={handleAdjustStock}
-            onAddNewProduct={(prod) => handleSaveProduct(prod, true)}
+            onAddNewProduct={handleSaveProduct}
           />
         )}
 
-        {activeScreen === 'Relatorios' && (
-          <TelaRelatorios theme={theme} products={products} />
-        )}
+        {activeScreen === 'Relatorios' && <TelaRelatorios theme={theme} />}
 
         {activeScreen === 'Alertas' && (
           <TelaAlertas
             theme={theme}
             alerts={alerts}
             onResolveAlert={handleResolveAlert}
+            onResolveAll={handleResolveAllAlerts}
+            onNavigate={setActiveScreen}
           />
         )}
 
@@ -251,8 +279,9 @@ export default function App() {
           <TelaComunicados
             theme={theme}
             announcements={announcements}
-            onCreateAnnouncement={handleCreateAnnouncement}
+            onAddAnnouncement={handleCreateAnnouncement}
             onTogglePin={handleTogglePinAnnouncement}
+            onDeleteAnnouncement={handleDeleteAnnouncement}
           />
         )}
 
@@ -260,7 +289,7 @@ export default function App() {
           <TelaConfiguracoes
             theme={theme}
             themeMode={themeMode}
-            onToggleTheme={handleToggleTheme}
+            onChangeTheme={handleToggleTheme}
             session={session}
             onUpdateSession={(updated) => setSession(updated)}
           />
