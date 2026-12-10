@@ -159,8 +159,6 @@ async function run() {
   } catch (error) {
     testFailure = error;
   } finally {
-    // Cada execução cria um estabelecimento isolado; remover a loja antes do utilizador
-    // respeita a FK estabelecimentos.criado_por ON DELETE RESTRICT.
     if (!userId && storeId) {
       const { data: profile, error } = await admin
         .from('perfis')

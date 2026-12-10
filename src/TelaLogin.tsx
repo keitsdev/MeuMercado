@@ -38,9 +38,11 @@ export const TelaLogin: React.FC<TelaLoginProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
 
   const handleSubmit = async () => {
     setErrorMsg('');
+    setSuccessMsg('');
     if (!email.trim() || !password.trim()) {
       setErrorMsg('Preencha o e-mail e a senha para continuar.');
       return;
@@ -58,11 +60,28 @@ export const TelaLogin: React.FC<TelaLoginProps> = ({
         const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
           email: email.trim(),
           password,
+          options: {
+            data: {
+              market_name: marketName.trim(),
+              neighborhood: neighborhood.trim() || 'Matriz',
+              manager_name: managerName.trim(),
+            },
+          },
         });
 
         if (signUpError) throw signUpError;
         if (!signUpData.user) {
           throw new Error('Verifique seu e-mail para confirmar o cadastro.');
+        }
+
+        // Quando a confirmação de e-mail está ativa no Supabase, signUpData.session vem null
+        if (!signUpData.session) {
+          setSuccessMsg(
+            'Cadastro realizado! Enviamos um link de confirmação para o seu e-mail. Confirme-o e faça login abaixo.'
+          );
+          setIsRegisterMode(false);
+          setLoading(false);
+          return;
         }
 
         const { error: rpcError } = await supabase.rpc('cadastrar_novo_estabelecimento', {
@@ -87,7 +106,23 @@ export const TelaLogin: React.FC<TelaLoginProps> = ({
         if (error) throw error;
         if (!data.user) throw new Error('Não foi possível iniciar a sessão.');
 
-        const sessionData = await fetchUserSession(data.user.id);
+        let sessionData = await fetchUserSession(data.user.id);
+
+        // Fallback: se o usuário acabou de confirmar o e-mail e ainda não tem estabelecimento no banco, cria agora
+        if (!sessionData) {
+          const meta = data.user.user_metadata || {};
+          const { error: rpcError } = await supabase.rpc('cadastrar_novo_estabelecimento', {
+            p_nome_mercado: meta.market_name || 'Meu Mercado',
+            p_bairro: meta.neighborhood || 'Matriz',
+            p_nome_gerente: meta.manager_name || 'Gerente',
+            p_email: data.user.email || email.trim(),
+          });
+
+          if (rpcError) throw rpcError;
+
+          sessionData = await fetchUserSession(data.user.id);
+        }
+
         if (!sessionData) {
           throw new Error('Perfil do estabelecimento não encontrado para este usuário.');
         }
@@ -179,6 +214,13 @@ export const TelaLogin: React.FC<TelaLoginProps> = ({
             <View style={[styles.errorBox, { backgroundColor: `${theme.danger}22`, borderColor: theme.danger }]}>
               <Ionicons name="alert-circle" size={16} color={theme.danger} />
               <Text style={[styles.errorText, { color: theme.danger }]}>{errorMsg}</Text>
+            </View>
+          ) : null}
+
+          {successMsg ? (
+            <View style={[styles.errorBox, { backgroundColor: `${theme.success}22`, borderColor: theme.success }]}>
+              <Ionicons name="checkmark-circle" size={16} color={theme.success} />
+              <Text style={[styles.errorText, { color: theme.success }]}>{successMsg}</Text>
             </View>
           ) : null}
 
@@ -279,6 +321,7 @@ export const TelaLogin: React.FC<TelaLoginProps> = ({
               style={styles.switchModeBtn}
               onPress={() => {
                 setErrorMsg('');
+                setSuccessMsg('');
                 setIsRegisterMode(!isRegisterMode);
               }}
             >
