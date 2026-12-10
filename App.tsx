@@ -14,6 +14,8 @@ import { supabase } from './src/supabase';
 import {
   fetchUserSession,
   loadStoreData,
+  fetchStockMovements,
+  StockMovementItem,
   upsertProductDb,
   deleteProductDb,
   adjustStockRpc,
@@ -40,15 +42,20 @@ export default function App() {
   const [products, setProducts] = useState<Product[]>([]);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [movements, setMovements] = useState<StockMovementItem[]>([]);
 
   const theme = temas[themeMode];
 
   const syncFromSupabase = async (estId: string) => {
-    const store = await loadStoreData(estId);
+    const [store, movs] = await Promise.all([
+      loadStoreData(estId),
+      fetchStockMovements(estId),
+    ]);
     setProducts(store.products);
     setAlerts(store.alerts);
     setAnnouncements(store.announcements);
     setThemeMode(store.themeMode);
+    setMovements(movs);
   };
 
   // Verifica se já existe sessão ativa ao abrir/recarregar
@@ -84,10 +91,11 @@ export default function App() {
     setProducts([]);
     setAlerts([]);
     setAnnouncements([]);
+    setMovements([]);
     setActiveScreen('Inicio');
   };
 
- const handleSaveProduct = async (product: Product) => {
+  const handleSaveProduct = async (product: Product) => {
     if (!session?.estabelecimentoId) return;
     const isNew = !products.some((p) => p.id === product.id);
     try {
@@ -236,11 +244,12 @@ export default function App() {
         pinnedAnnouncement={pinnedAnnouncement}
         onLogout={handleLogout}
       >
-      {activeScreen === 'Inicio' && (
+        {activeScreen === 'Inicio' && (
           <TelaInicio
             theme={theme}
             products={products}
             alerts={alerts}
+            movements={movements}
             onNavigate={setActiveScreen}
           />
         )}
@@ -263,7 +272,13 @@ export default function App() {
           />
         )}
 
-        {activeScreen === 'Relatorios' && <TelaRelatorios theme={theme} />}
+        {activeScreen === 'Relatorios' && (
+          <TelaRelatorios
+            theme={theme}
+            products={products}
+            movements={movements}
+          />
+        )}
 
         {activeScreen === 'Alertas' && (
           <TelaAlertas

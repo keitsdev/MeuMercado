@@ -1,7 +1,6 @@
 import { supabase } from './supabase';
 import { Product, AlertItem, Announcement, StoreSession, ThemeMode } from './types';
 
-// Helpers de conversão de data
 const toBrDate = (isoDate?: string | null): string => {
   if (!isoDate) return '31/12/2026';
   const clean = isoDate.split('T')[0];
@@ -18,7 +17,7 @@ const toIsoDate = (brDate?: string): string | null => {
   return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
 };
 
-// Mapeadores Banco (PT) -> App (TS)
+
 export const mapDbProduct = (row: any): Product => ({
   id: row.id,
   name: row.nome,
@@ -53,7 +52,80 @@ export const mapDbAnnouncement = (row: any): Announcement => ({
   date: toBrDate(row.criado_em),
 });
 
-// Buscar sessão completa do perfil + estabelecimento
+
+export interface ExternalBarcodeResult {
+  barcode: string;
+  name: string;
+  brand: string;
+  weightVolume: string;
+  category: string;
+  imageUrl?: string;
+}
+
+export async function fetchExternalBarcodeProduct(
+  rawBarcode: string
+): Promise<ExternalBarcodeResult | null> {
+  const ean = rawBarcode.replace(/\D/g, '');
+  if (!ean) return null;
+
+  const sources = [
+    {
+      url: `https://world.openfoodfacts.org/api/v2/product/${ean}.json`,
+      category: 'Alimentos',
+    },
+    {
+      url: `https://world.openbeautyfacts.org/api/v2/product/${ean}.json`,
+      category: 'Higiene e Beleza',
+    },
+    {
+      url: `https://world.openproductsfacts.org/api/v2/product/${ean}.json`,
+      category: 'Limpeza e Utilidades',
+    },
+    {
+      url: `https://world.openpetfoodfacts.org/api/v2/product/${ean}.json`,
+      category: 'Pet Shop',
+    },
+  ];
+
+  const responses = await Promise.allSettled(
+    sources.map(async (src) => {
+      const res = await fetch(src.url, {
+        headers: { 'User-Agent': 'MeuMercadoApp/1.0' },
+      });
+      if (!res.ok) return null;
+      const json = await res.json();
+      if (json.status === 1 && json.product) {
+        return { product: json.product, category: src.category };
+      }
+      return null;
+    })
+  );
+
+  for (const item of responses) {
+    if (item.status === 'fulfilled' && item.value) {
+      const { product, category } = item.value;
+      const name =
+        product.product_name_pt ||
+        product.product_name ||
+        product.generic_name_pt ||
+        '';
+      if (!name) continue;
+
+      return {
+        barcode: ean,
+        name: name.trim(),
+        brand: (product.brands || 'Genérico').split(',')[0].trim(),
+        weightVolume: (product.quantity || '1un').trim(),
+        category,
+        imageUrl: product.image_front_small_url || product.image_url || undefined,
+      };
+    }
+  }
+
+  return null;
+}
+
+
 export async function fetchUserSession(userId: string): Promise<StoreSession | null> {
   const { data: perfil, error } = await supabase
     .from('perfis')
@@ -77,7 +149,7 @@ export async function fetchUserSession(userId: string): Promise<StoreSession | n
   };
 }
 
-// Carregar todos os dados iniciais do estabelecimento
+
 export async function loadStoreData(estabelecimentoId: string) {
   const [prodRes, alertRes, comRes, prefRes] = await Promise.all([
     supabase
@@ -102,6 +174,10 @@ export async function loadStoreData(estabelecimentoId: string) {
       .maybeSingle(),
   ]);
 
+  if (prodRes.error) throw prodRes.error;
+  if (alertRes.error) throw alertRes.error;
+  if (comRes.error) throw comRes.error;
+
   return {
     products: (prodRes.data || []).map(mapDbProduct),
     alerts: (alertRes.data || []).map(mapDbAlert),
@@ -110,7 +186,18 @@ export async function loadStoreData(estabelecimentoId: string) {
   };
 }
 
-// Criar ou Atualizar Produto (Triggers no banco calculam estado e alertas automaticamente)
+export async function saveThemePreferenceDb(estabelecimentoId: string, themeMode: ThemeMode) {
+  const temaDb = themeMode === 'light' ? 'claro' : 'escuro';
+  const { error } = await supabase
+    .from('preferencias_estabelecimento')
+    .upsert(
+      { estabelecimento_id: estabelecimentoId, tema: temaDb },
+      { onConflict: 'estabelecimento_id' }
+    );
+  if (error) throw error;
+}
+
+
 export async function upsertProductDb(estabelecimentoId: string, product: Product, isNew: boolean) {
   const payload = {
     estabelecimento_id: estabelecimentoId,
@@ -146,7 +233,7 @@ export async function upsertProductDb(estabelecimentoId: string, product: Produc
   }
 }
 
-// Deletar Produto
+
 export async function deleteProductDb(estabelecimentoId: string, productId: string) {
   const { error } = await supabase
     .from('produtos')
@@ -156,7 +243,7 @@ export async function deleteProductDb(estabelecimentoId: string, productId: stri
   if (error) throw error;
 }
 
-// Movimentar Stock via RPC `ajustar_stock` (gera movimento e venda se saída)
+
 export async function adjustStockRpc(
   estabelecimentoId: string,
   userId: string,
@@ -176,7 +263,7 @@ export async function adjustStockRpc(
   return mapDbProduct(data);
 }
 
-// Resolver Alerta
+
 export async function resolveAlertDb(estabelecimentoId: string, userId: string, alertId: string) {
   const { error } = await supabase
     .from('alertas')
@@ -191,7 +278,7 @@ export async function resolveAlertDb(estabelecimentoId: string, userId: string, 
   if (error) throw error;
 }
 
-// Criar Comunicado (respeitando índice único de 1 fixado ativo por estabelecimento)
+
 export async function createAnnouncementDb(
   estabelecimentoId: string,
   userId: string,
@@ -224,7 +311,7 @@ export async function createAnnouncementDb(
   return mapDbAnnouncement(data);
 }
 
-// Fixar / Desafixar Comunicado
+
 export async function togglePinAnnouncementDb(
   estabelecimentoId: string,
   announcementId: string,
@@ -245,4 +332,44 @@ export async function togglePinAnnouncementDb(
     .eq('estabelecimento_id', estabelecimentoId);
 
   if (error) throw error;
+}
+
+export interface StockMovementItem {
+  id: string;
+  productId: string;
+  productName: string;
+  variation: number;
+  unitPrice: number;
+  totalValue: number;
+  reason: string;
+  createdAt: string;
+}
+
+export async function fetchStockMovements(
+  estabelecimentoId: string
+): Promise<StockMovementItem[]> {
+  const { data, error } = await supabase
+    .from('movimentos_stock')
+    .select('id, produto_id, variacao, motivo, criado_em, produtos ( nome, preco_venda )')
+    .eq('estabelecimento_id', estabelecimentoId)
+    .order('criado_em', { ascending: false })
+    .limit(200);
+
+  if (error || !data) return [];
+
+  return data.map((row: any) => {
+    const prod = Array.isArray(row.produtos) ? row.produtos[0] : row.produtos;
+    const variacao = Number(row.variacao ?? 0);
+    const unitPrice = Number(prod?.preco_venda ?? 0);
+    return {
+      id: row.id,
+      productId: row.produto_id,
+      productName: prod?.nome || 'Produto',
+      variation: variacao,
+      unitPrice,
+      totalValue: Math.abs(variacao) * unitPrice,
+      reason: row.motivo || (variacao < 0 ? 'Saída (Venda)' : 'Entrada'),
+      createdAt: row.criado_em,
+    };
+  });
 }

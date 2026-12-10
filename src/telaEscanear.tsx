@@ -4,7 +4,7 @@ import {
   Text,
   ScrollView,
   TextInput,
-  TouchableOpacity,
+  Pressable,
   StyleSheet,
   ActivityIndicator,
   Platform,
@@ -14,6 +14,7 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
 import { AppTheme } from './temas';
 import { Product } from './types';
+import { buscarProdutoPorCodigoBarras, ProdutoExterno } from '../barcodeService';
 
 interface TelaEscanearProps {
   theme: AppTheme;
@@ -21,22 +22,6 @@ interface TelaEscanearProps {
   onAdjustStock: (productId: string, delta: number) => void;
   onAddNewProduct?: (product: Product) => void;
 }
-
-interface ExternalProductInfo {
-  barcode: string;
-  name: string;
-  brand: string;
-  weightVolume: string;
-}
-
-
-const LOCAL_BARCODE_MAP: Record<string, string> = {
-  '7891000100103': '1', // Arroz Tipo 1
-  '7891000200201': '2', // Feijão Carioca
-  '7891000300309': '4', // Açúcar Cristal
-  '7891000400407': '5', // Café Moído
-  '7891000500505': '6', // Macarrão Espaguete
-};
 
 export const TelaEscanear: React.FC<TelaEscanearProps> = ({
   theme,
@@ -47,59 +32,43 @@ export const TelaEscanear: React.FC<TelaEscanearProps> = ({
   const { width } = useWindowDimensions();
   const isDesktop = width >= 900;
 
-
   const [permission, requestPermission] = useCameraPermissions();
   const [cameraActive, setCameraActive] = useState(false);
   const [scannedLock, setScannedLock] = useState(false);
 
   const [barcodeInput, setBarcodeInput] = useState('');
   const [loadingApi, setLoadingApi] = useState(false);
-  const [matchedLocalId, setMatchedLocalId] = useState<string | null>('4');
-  const [externalProduct, setExternalProduct] = useState<ExternalProductInfo | null>(null);
+  const [matchedLocalId, setMatchedLocalId] = useState<string | null>(null);
+  const [externalProduct, setExternalProduct] = useState<ProdutoExterno | null>(null);
   const [newSalePrice, setNewSalePrice] = useState('9.90');
   const [quantity, setQuantity] = useState(1);
   const [feedback, setFeedback] = useState('');
 
   const localProduct = products.find((p) => p.id === matchedLocalId) || null;
 
-  const fetchFromOpenFoodFacts = async (code: string) => {
+  const fetchFromExternalApis = async (code: string) => {
     setLoadingApi(true);
     setExternalProduct(null);
     setFeedback('');
 
     try {
-      const response = await fetch(
-        `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json`
-      );
-      const data = await response.json();
+      const found = await buscarProdutoPorCodigoBarras(code);
 
-      if (data.status === 1 && data.product) {
-        const prod = data.product;
-        const name =
-          prod.product_name_pt ||
-          prod.product_name ||
-          prod.generic_name ||
-          'Produto Identificado';
-        const brand = prod.brands ? prod.brands.split(',')[0].trim() : 'Marca não informada';
-        const weightVolume = prod.quantity || '1un';
-
-        setExternalProduct({
-          barcode: code,
-          name,
-          brand,
-          weightVolume,
-        });
+      if (found) {
+        setExternalProduct(found);
       } else {
-        setFeedback(`Código ${code} lido, mas não encontrado na base externa. Cadastre manualmente.`);
+        setFeedback(`Código ${code} não encontrado nas bases externas. Preencha os dados para cadastrar.`);
         setExternalProduct({
-          barcode: code,
-          name: `Produto ${code.slice(-4)}`,
-          brand: 'Genérico',
-          weightVolume: '1un',
+          codigo_barras: code,
+          nome: `Produto ${code.slice(-4)}`,
+          marca: 'Genérico',
+          peso_volume: '1un',
+          categoria: 'Geral',
+          imagem_url: '',
         });
       }
     } catch {
-      setFeedback('Erro ao consultar a API de produtos. Verifique sua conexão.');
+      setFeedback('Erro ao consultar as APIs de produtos. Verifique sua conexão.');
     } finally {
       setLoadingApi(false);
     }
@@ -111,11 +80,12 @@ export const TelaEscanear: React.FC<TelaEscanearProps> = ({
 
     setBarcodeInput(code);
     setFeedback('');
+    setQuantity(1);
 
-    const mappedId = LOCAL_BARCODE_MAP[code];
-    const foundInStock =
-      products.find((p) => p.id === mappedId) ||
-      products.find((p) => p.batch.toLowerCase() === code.toLowerCase());
+    // 1. Procura nos produtos reais já cadastrados no banco do estabelecimento
+    const foundInStock = products.find(
+      (p) => p.batch && p.batch.trim().toLowerCase() === code.toLowerCase()
+    );
 
     if (foundInStock) {
       setMatchedLocalId(foundInStock.id);
@@ -123,8 +93,9 @@ export const TelaEscanear: React.FC<TelaEscanearProps> = ({
       return;
     }
 
+    // 2. Se não existir no estoque local, busca nas 4 APIs externas (Food, Beauty, Products, Pet)
     setMatchedLocalId(null);
-    await fetchFromOpenFoodFacts(code);
+    await fetchFromExternalApis(code);
   };
 
   const handleBarCodeScanned = ({ data }: { data: string }) => {
@@ -165,10 +136,10 @@ export const TelaEscanear: React.FC<TelaEscanearProps> = ({
 
     const created: Product = {
       id: newId,
-      name: externalProduct.name,
-      brand: externalProduct.brand,
-      weightVolume: externalProduct.weightVolume,
-      batch: externalProduct.barcode,
+      name: externalProduct.nome,
+      brand: externalProduct.marca || 'Genérico',
+      weightVolume: externalProduct.peso_volume || '1un',
+      batch: externalProduct.codigo_barras,
       expiry: '31/12/2026',
       stock: quantity,
       minStock: 10,
@@ -178,9 +149,8 @@ export const TelaEscanear: React.FC<TelaEscanearProps> = ({
     };
 
     onAddNewProduct(created);
-    setMatchedLocalId(newId);
     setExternalProduct(null);
-    setFeedback(`"${created.name}" cadastrado no estoque com ${quantity} un.!`);
+    setFeedback(`"${created.name}" salvo no banco com ${quantity} un.!`);
   };
 
   return (
@@ -192,7 +162,7 @@ export const TelaEscanear: React.FC<TelaEscanearProps> = ({
       <View>
         <Text style={[styles.pageTitle, { color: theme.text }]}>Escanear Produto</Text>
         <Text style={[styles.pageSubtitle, { color: theme.textSecondary }]}>
-          Use a câmera do seu celular ou digite o código de barras do produto para identificar automaticamente!
+          Leia ou digite o código de barras (Alimentos, Higiene, Limpeza ou Pet) para movimentar ou cadastrar no banco.
         </Text>
       </View>
 
@@ -216,15 +186,22 @@ export const TelaEscanear: React.FC<TelaEscanearProps> = ({
               />
               <View style={styles.cameraOverlay}>
                 <View style={[styles.scanFrame, { borderColor: theme.primary }]} />
-                <TouchableOpacity
-                  style={[styles.closeCamBtn, { backgroundColor: theme.danger }]}
+                <Pressable
+                  style={({ pressed, hovered }) => [
+                    styles.closeCamBtn,
+                    {
+                      backgroundColor: theme.danger,
+                      opacity: hovered ? 0.9 : 1,
+                      transform: [{ scale: pressed ? 0.96 : 1 }],
+                    },
+                  ]}
                   onPress={() => setCameraActive(false)}
                 >
                   <Ionicons name="close" size={18} color="#FFF" />
                   <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 12 }}>
                     Fechar Câmera
                   </Text>
-                </TouchableOpacity>
+                </Pressable>
               </View>
             </View>
           ) : (
@@ -232,18 +209,25 @@ export const TelaEscanear: React.FC<TelaEscanearProps> = ({
               <Ionicons name="scan-outline" size={56} color={theme.primary} />
               <Text style={[styles.viewfinderText, { color: theme.textSecondary }]}>
                 {Platform.OS === 'web'
-                  ? 'No navegador, digite um EAN-13 real ou use a câmera no Expo Go'
+                  ? 'Digite um código EAN-13 abaixo ou use a câmera no celular'
                   : 'Toque abaixo para abrir a câmera e ler o código de barras'}
               </Text>
-              <TouchableOpacity
-                style={[styles.openCamBtn, { backgroundColor: theme.primary }]}
+              <Pressable
+                style={({ pressed, hovered }) => [
+                  styles.openCamBtn,
+                  {
+                    backgroundColor: theme.primary,
+                    opacity: hovered ? 0.92 : 1,
+                    transform: [{ scale: pressed ? 0.97 : hovered ? 1.02 : 1 }],
+                  },
+                ]}
                 onPress={handleOpenCamera}
               >
                 <Ionicons name="camera" size={18} color={theme.primaryText} />
                 <Text style={{ color: theme.primaryText, fontWeight: '700', fontSize: 13 }}>
                   Abrir Câmera Leitora
                 </Text>
-              </TouchableOpacity>
+              </Pressable>
             </View>
           )}
 
@@ -258,36 +242,51 @@ export const TelaEscanear: React.FC<TelaEscanearProps> = ({
               ]}
               value={barcodeInput}
               onChangeText={setBarcodeInput}
-              placeholder="Ex: 7894900011517 (Coca-Cola)"
+              onSubmitEditing={() => handleIdentifyBarcode(barcodeInput)}
+              placeholder="Ex: 7894900011517"
               placeholderTextColor={theme.textSecondary}
               keyboardType="numeric"
             />
-            <TouchableOpacity
-              style={[styles.searchCodeBtn, { backgroundColor: theme.primary }]}
+            <Pressable
+              style={({ pressed, hovered }) => [
+                styles.searchCodeBtn,
+                {
+                  backgroundColor: theme.primary,
+                  opacity: hovered ? 0.9 : 1,
+                  transform: [{ scale: pressed ? 0.96 : hovered ? 1.02 : 1 }],
+                },
+              ]}
               onPress={() => handleIdentifyBarcode(barcodeInput)}
             >
               <Text style={{ color: theme.primaryText, fontWeight: '700' }}>Buscar</Text>
-            </TouchableOpacity>
+            </Pressable>
           </View>
 
           <Text style={[styles.label, { color: theme.textSecondary, marginTop: 14 }]}>
-            TESTAR CÓDIGOS REAIS (API) & ESTOQUE:
+            TESTAR BUSCA NAS APIS POR CATEGORIA:
           </Text>
           <View style={styles.quickCodes}>
             {[
-              { code: '7894900011517', label: 'Coca-Cola 2L (API)' },
-              { code: '7891000100103', label: 'Arroz Camil (Estoque)' },
-              { code: '7891910000197', label: 'Açúcar União (API)' },
-              { code: '7891000300309', label: 'Açúcar Crítico (Local)' },
+              { code: '7894900011517', label: 'Coca-Cola 2L (Bebidas)' },
+              { code: '7891150036802', label: 'Dove Sabonete (Higiene)' },
+              { code: '7891024135303', label: 'Colgate (Beleza/Higiene)' },
+              { code: '7891000100103', label: 'Nestlé (Alimentos)' },
             ].map((sample) => (
-              <TouchableOpacity
+              <Pressable
                 key={sample.code}
-                style={[styles.sampleChip, { backgroundColor: theme.inputBg, borderColor: theme.border }]}
+                style={({ pressed, hovered }) => [
+                  styles.sampleChip,
+                  {
+                    backgroundColor: hovered ? theme.cardElevated : theme.inputBg,
+                    borderColor: hovered ? theme.primary : theme.border,
+                    transform: [{ scale: pressed ? 0.97 : 1 }],
+                  },
+                ]}
                 onPress={() => handleIdentifyBarcode(sample.code)}
               >
                 <Ionicons name="barcode-outline" size={14} color={theme.primary} />
                 <Text style={[styles.sampleText, { color: theme.text }]}>{sample.label}</Text>
-              </TouchableOpacity>
+              </Pressable>
             ))}
           </View>
         </View>
@@ -306,7 +305,7 @@ export const TelaEscanear: React.FC<TelaEscanearProps> = ({
             <View style={styles.loadingBox}>
               <ActivityIndicator size="large" color={theme.primary} />
               <Text style={{ color: theme.textSecondary, marginTop: 10, fontSize: 13 }}>
-                Consultando base global de códigos de barras...
+                Consultando Alimentos, Higiene, Limpeza e Pet...
               </Text>
             </View>
           ) : localProduct ? (
@@ -316,14 +315,14 @@ export const TelaEscanear: React.FC<TelaEscanearProps> = ({
                   <View style={{ flex: 1 }}>
                     <View style={[styles.sourceBadge, { backgroundColor: `${theme.success}22` }]}>
                       <Text style={{ color: theme.success, fontSize: 10, fontWeight: '700' }}>
-                        CADASTRADO NO ESTOQUE
+                        NO SEU ESTOQUE
                       </Text>
                     </View>
                     <Text style={[styles.prodName, { color: theme.text, marginTop: 6 }]}>
                       {localProduct.name} ({localProduct.weightVolume})
                     </Text>
                     <Text style={[styles.prodMeta, { color: theme.textSecondary }]}>
-                      Marca: {localProduct.brand} • Lote/EAN: {localProduct.batch}
+                      Marca: {localProduct.brand} • Código/Lote: {localProduct.batch}
                     </Text>
                   </View>
                   <Text style={[styles.prodPrice, { color: theme.primary }]}>
@@ -357,37 +356,65 @@ export const TelaEscanear: React.FC<TelaEscanearProps> = ({
                 QUANTIDADE DA MOVIMENTAÇÃO
               </Text>
               <View style={styles.qtyControl}>
-                <TouchableOpacity
-                  style={[styles.qtyBtn, { backgroundColor: theme.inputBg, borderColor: theme.border }]}
+                <Pressable
+                  style={({ pressed, hovered }) => [
+                    styles.qtyBtn,
+                    {
+                      backgroundColor: hovered ? theme.cardElevated : theme.inputBg,
+                      borderColor: hovered ? theme.primary : theme.border,
+                      transform: [{ scale: pressed ? 0.94 : 1 }],
+                    },
+                  ]}
                   onPress={() => setQuantity(Math.max(1, quantity - 1))}
                 >
                   <Ionicons name="remove" size={20} color={theme.text} />
-                </TouchableOpacity>
+                </Pressable>
                 <Text style={[styles.qtyValue, { color: theme.text }]}>{quantity}</Text>
-                <TouchableOpacity
-                  style={[styles.qtyBtn, { backgroundColor: theme.inputBg, borderColor: theme.border }]}
+                <Pressable
+                  style={({ pressed, hovered }) => [
+                    styles.qtyBtn,
+                    {
+                      backgroundColor: hovered ? theme.cardElevated : theme.inputBg,
+                      borderColor: hovered ? theme.primary : theme.border,
+                      transform: [{ scale: pressed ? 0.94 : 1 }],
+                    },
+                  ]}
                   onPress={() => setQuantity(quantity + 1)}
                 >
                   <Ionicons name="add" size={20} color={theme.text} />
-                </TouchableOpacity>
+                </Pressable>
               </View>
 
               <View style={styles.actionButtons}>
-                <TouchableOpacity
-                  style={[styles.opBtn, { backgroundColor: theme.success }]}
+                <Pressable
+                  style={({ pressed, hovered }) => [
+                    styles.opBtn,
+                    {
+                      backgroundColor: theme.success,
+                      opacity: hovered ? 0.92 : 1,
+                      transform: [{ scale: pressed ? 0.97 : hovered ? 1.01 : 1 }],
+                    },
+                  ]}
                   onPress={() => handleStockOperation('in')}
                 >
                   <Ionicons name="arrow-down-circle-outline" size={20} color="#FFFFFF" />
                   <Text style={styles.opBtnText}>Entrada (+ Estoque)</Text>
-                </TouchableOpacity>
+                </Pressable>
 
-                <TouchableOpacity
-                  style={[styles.opBtn, { backgroundColor: theme.primary }]}
+                <Pressable
+                  style={({ pressed, hovered }) => [
+                    styles.opBtn,
+                    {
+                      backgroundColor: theme.primary,
+                      opacity: hovered ? 0.92 : 1,
+                      transform: [{ scale: pressed ? 0.97 : hovered ? 1.01 : 1 }],
+                    },
+                  ]}
                   onPress={() => handleStockOperation('out')}
                 >
                   <Ionicons name="cart-outline" size={20} color={theme.primaryText} />
                   <Text style={[styles.opBtnText, { color: theme.primaryText }]}>Saída (Venda)</Text>
-                </TouchableOpacity>
+                </Pressable>
               </View>
             </>
           ) : externalProduct ? (
@@ -395,15 +422,15 @@ export const TelaEscanear: React.FC<TelaEscanearProps> = ({
               <View style={[styles.productSummary, { backgroundColor: theme.inputBg, borderColor: theme.primary }]}>
                 <View style={[styles.sourceBadge, { backgroundColor: `${theme.info}22` }]}>
                   <Text style={{ color: theme.info, fontSize: 10, fontWeight: '700' }}>
-                    IDENTIFICADO VIA API • NOVO NO MERCADO
+                    {externalProduct.categoria.toUpperCase()} • NOVO NO MERCADO
                   </Text>
                 </View>
 
                 <Text style={[styles.prodName, { color: theme.text, marginTop: 6 }]}>
-                  {externalProduct.name} ({externalProduct.weightVolume})
+                  {externalProduct.nome} ({externalProduct.peso_volume})
                 </Text>
                 <Text style={[styles.prodMeta, { color: theme.textSecondary }]}>
-                  Marca: {externalProduct.brand} • EAN: {externalProduct.barcode}
+                  Marca: {externalProduct.marca} • EAN: {externalProduct.codigo_barras}
                 </Text>
               </View>
 
@@ -411,19 +438,33 @@ export const TelaEscanear: React.FC<TelaEscanearProps> = ({
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.label, { color: theme.textSecondary }]}>QTD. INICIAL</Text>
                   <View style={styles.qtyControl}>
-                    <TouchableOpacity
-                      style={[styles.qtyBtn, { backgroundColor: theme.inputBg, borderColor: theme.border }]}
+                    <Pressable
+                      style={({ pressed, hovered }) => [
+                        styles.qtyBtn,
+                        {
+                          backgroundColor: hovered ? theme.cardElevated : theme.inputBg,
+                          borderColor: hovered ? theme.primary : theme.border,
+                          transform: [{ scale: pressed ? 0.94 : 1 }],
+                        },
+                      ]}
                       onPress={() => setQuantity(Math.max(1, quantity - 1))}
                     >
                       <Ionicons name="remove" size={18} color={theme.text} />
-                    </TouchableOpacity>
+                    </Pressable>
                     <Text style={[styles.qtyValue, { color: theme.text }]}>{quantity}</Text>
-                    <TouchableOpacity
-                      style={[styles.qtyBtn, { backgroundColor: theme.inputBg, borderColor: theme.border }]}
+                    <Pressable
+                      style={({ pressed, hovered }) => [
+                        styles.qtyBtn,
+                        {
+                          backgroundColor: hovered ? theme.cardElevated : theme.inputBg,
+                          borderColor: hovered ? theme.primary : theme.border,
+                          transform: [{ scale: pressed ? 0.94 : 1 }],
+                        },
+                      ]}
                       onPress={() => setQuantity(quantity + 1)}
                     >
                       <Ionicons name="add" size={18} color={theme.text} />
-                    </TouchableOpacity>
+                    </Pressable>
                   </View>
                 </View>
 
@@ -441,17 +482,32 @@ export const TelaEscanear: React.FC<TelaEscanearProps> = ({
                 </View>
               </View>
 
-              <TouchableOpacity
-                style={[styles.opBtn, { backgroundColor: theme.primary, marginTop: 18 }]}
+              <Pressable
+                style={({ pressed, hovered }) => [
+                  styles.opBtn,
+                  {
+                    backgroundColor: theme.primary,
+                    marginTop: 18,
+                    opacity: hovered ? 0.92 : 1,
+                    transform: [{ scale: pressed ? 0.97 : hovered ? 1.01 : 1 }],
+                  },
+                ]}
                 onPress={handleRegisterExternalToStock}
               >
                 <Ionicons name="add-circle-outline" size={20} color={theme.primaryText} />
                 <Text style={[styles.opBtnText, { color: theme.primaryText }]}>
-                  Cadastrar Produto no Estoque
+                  Cadastrar Produto no Banco
                 </Text>
-              </TouchableOpacity>
+              </Pressable>
             </>
-          ) : null}
+          ) : (
+            <View style={styles.emptyStateBox}>
+              <Ionicons name="barcode-outline" size={42} color={theme.textSecondary} />
+              <Text style={[styles.emptyStateText, { color: theme.textSecondary }]}>
+                Escaneie ou digite um código de barras ao lado para consultar no seu estoque ou nas bases globais.
+              </Text>
+            </View>
+          )}
 
           {feedback ? (
             <View style={[styles.feedbackBox, { backgroundColor: theme.cardElevated, borderColor: theme.primary }]}>
@@ -464,6 +520,14 @@ export const TelaEscanear: React.FC<TelaEscanearProps> = ({
     </ScrollView>
   );
 };
+
+const webTransition = Platform.select({
+  web: {
+    transition: 'all 0.18s ease-in-out',
+    cursor: 'pointer',
+  } as any,
+  default: {},
+});
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
@@ -503,6 +567,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderRadius: 20,
     gap: 6,
+    ...webTransition,
   },
   viewfinder: {
     height: 190,
@@ -523,6 +588,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderRadius: 10,
     gap: 8,
+    ...webTransition,
   },
   label: { fontSize: 11, fontWeight: '700', letterSpacing: 0.6, marginBottom: 6 },
   codeInputRow: { flexDirection: 'row', gap: 8 },
@@ -539,6 +605,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     justifyContent: 'center',
     alignItems: 'center',
+    ...webTransition,
   },
   quickCodes: {
     flexDirection: 'row',
@@ -554,6 +621,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: 1,
     gap: 6,
+    ...webTransition,
   },
   sampleText: { fontSize: 12, fontWeight: '600' },
   resultCard: {
@@ -566,6 +634,18 @@ const styles = StyleSheet.create({
     paddingVertical: 40,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  emptyStateBox: {
+    paddingVertical: 44,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+  },
+  emptyStateText: {
+    fontSize: 13,
+    textAlign: 'center',
+    lineHeight: 19,
   },
   productSummary: {
     padding: 14,
@@ -612,6 +692,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     justifyContent: 'center',
     alignItems: 'center',
+    ...webTransition,
   },
   qtyValue: { fontSize: 18, fontWeight: '700', minWidth: 26, textAlign: 'center' },
   actionButtons: {
@@ -627,6 +708,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     gap: 8,
+    ...webTransition,
   },
   opBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
   feedbackBox: {

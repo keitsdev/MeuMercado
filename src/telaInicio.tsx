@@ -1,21 +1,23 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   View,
   Text,
   ScrollView,
-  TouchableOpacity,
+  Pressable,
   StyleSheet,
+  Platform,
   useWindowDimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { AppTheme } from './temas';
 import { Product, AlertItem, ScreenName } from './types';
-import { DAILY_SALES_DATA } from './mockData';
+import { StockMovementItem } from './supabaseservices';
 
 interface TelaInicioProps {
   theme: AppTheme;
   products: Product[];
   alerts: AlertItem[];
+  movements?: StockMovementItem[];
   onNavigate: (screen: ScreenName) => void;
 }
 
@@ -23,19 +25,51 @@ export const TelaInicio: React.FC<TelaInicioProps> = ({
   theme,
   products,
   alerts,
+  movements = [],
   onNavigate,
 }) => {
   const { width } = useWindowDimensions();
   const isDesktop = width >= 900;
-  const [selectedDay, setSelectedDay] = useState<string>('22');
+
+  // Gera os últimos 15 dias reais e soma o faturamento de vendas (variation < 0) de cada dia
+  const dailySales = useMemo(() => {
+    const days: { key: string; label: string; fullDate: string; value: number }[] = [];
+    const now = new Date();
+
+    for (let i = 14; i >= 0; i--) {
+      const d = new Date(now);
+      d.setDate(now.getDate() - i);
+      const isoPrefix = d.toISOString().split('T')[0];
+      const dayStr = String(d.getDate()).padStart(2, '0');
+      const monthStr = String(d.getMonth() + 1).padStart(2, '0');
+
+      const dayTotal = movements
+        .filter((m) => m.variation < 0 && m.createdAt?.startsWith(isoPrefix))
+        .reduce((sum, m) => sum + m.totalValue, 0);
+
+      days.push({
+        key: isoPrefix,
+        label: dayStr,
+        fullDate: `${dayStr}/${monthStr}`,
+        value: dayTotal,
+      });
+    }
+    return days;
+  }, [movements]);
+
+  const [selectedDayKey, setSelectedDayKey] = useState<string>('');
 
   const activeAlerts = alerts.filter((a) => !a.resolved);
   const lowStockCount = products.filter((p) => p.status !== 'Normal').length;
-  const totalSalesMonth = DAILY_SALES_DATA.reduce((acc, item) => acc + item.value, 0);
-  const maxChartValue = Math.max(...DAILY_SALES_DATA.map((d) => d.value));
 
+  const currentMonthPrefix = new Date().toISOString().slice(0, 7);
+  const totalSalesMonth = movements
+    .filter((m) => m.variation < 0 && m.createdAt?.startsWith(currentMonthPrefix))
+    .reduce((acc, item) => acc + item.totalValue, 0);
+
+  const maxChartValue = Math.max(1, ...dailySales.map((d) => d.value));
   const selectedDayObj =
-    DAILY_SALES_DATA.find((d) => d.day === selectedDay) || DAILY_SALES_DATA[21];
+    dailySales.find((d) => d.key === selectedDayKey) || dailySales[dailySales.length - 1];
 
   return (
     <ScrollView
@@ -47,26 +81,37 @@ export const TelaInicio: React.FC<TelaInicioProps> = ({
         <View>
           <Text style={[styles.pageTitle, { color: theme.text }]}>Visão Geral</Text>
           <Text style={[styles.pageSubtitle, { color: theme.textSecondary }]}>
-            Acompanhe estatísticas e o estoque em tempo real
+            Acompanhe estatísticas e o estoque real do seu mercado
           </Text>
         </View>
 
-        <TouchableOpacity
-          style={[styles.scanShortcut, { backgroundColor: theme.primary }]}
+        <Pressable
+          style={({ pressed, hovered }) => [
+            styles.scanShortcut,
+            {
+              backgroundColor: theme.primary,
+              opacity: hovered ? 0.92 : 1,
+              transform: [{ scale: pressed ? 0.97 : hovered ? 1.02 : 1 }],
+            },
+          ]}
           onPress={() => onNavigate('Escanear')}
         >
           <Ionicons name="barcode-outline" size={18} color={theme.primaryText} />
           <Text style={[styles.scanShortcutText, { color: theme.primaryText }]}>
             Escanear Produto
           </Text>
-        </TouchableOpacity>
+        </Pressable>
       </View>
 
       <View style={[styles.kpiGrid, !isDesktop && { flexWrap: 'wrap' }]}>
-        <TouchableOpacity
-          style={[
+        <Pressable
+          style={({ pressed, hovered }) => [
             styles.kpiCard,
-            { backgroundColor: theme.card, borderColor: theme.border },
+            {
+              backgroundColor: hovered ? theme.cardElevated : theme.card,
+              borderColor: hovered ? theme.primary : theme.border,
+              transform: [{ scale: pressed ? 0.98 : hovered ? 1.01 : 1 }],
+            },
             !isDesktop && { minWidth: '47%' },
           ]}
           onPress={() => onNavigate('Relatorios')}
@@ -80,13 +125,17 @@ export const TelaInicio: React.FC<TelaInicioProps> = ({
           <Text style={[styles.kpiValue, { color: theme.text }]}>
             R$ {totalSalesMonth.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </Text>
-          <Text style={[styles.kpiTrend, { color: theme.success }]}>+12,4% vs mês anterior</Text>
-        </TouchableOpacity>
+          <Text style={[styles.kpiTrend, { color: theme.success }]}>Saídas registradas no mês</Text>
+        </Pressable>
 
-        <TouchableOpacity
-          style={[
+        <Pressable
+          style={({ pressed, hovered }) => [
             styles.kpiCard,
-            { backgroundColor: theme.card, borderColor: theme.border },
+            {
+              backgroundColor: hovered ? theme.cardElevated : theme.card,
+              borderColor: hovered ? theme.primary : theme.border,
+              transform: [{ scale: pressed ? 0.98 : hovered ? 1.01 : 1 }],
+            },
             !isDesktop && { minWidth: '47%' },
           ]}
           onPress={() => onNavigate('Estoque')}
@@ -99,12 +148,16 @@ export const TelaInicio: React.FC<TelaInicioProps> = ({
           </View>
           <Text style={[styles.kpiValue, { color: theme.text }]}>{products.length}</Text>
           <Text style={[styles.kpiTrend, { color: theme.textSecondary }]}>Itens cadastrados</Text>
-        </TouchableOpacity>
+        </Pressable>
 
-        <TouchableOpacity
-          style={[
+        <Pressable
+          style={({ pressed, hovered }) => [
             styles.kpiCard,
-            { backgroundColor: theme.card, borderColor: theme.border },
+            {
+              backgroundColor: hovered ? theme.cardElevated : theme.card,
+              borderColor: hovered ? theme.primary : theme.border,
+              transform: [{ scale: pressed ? 0.98 : hovered ? 1.01 : 1 }],
+            },
             !isDesktop && { minWidth: '47%' },
           ]}
           onPress={() => onNavigate('Estoque')}
@@ -117,12 +170,16 @@ export const TelaInicio: React.FC<TelaInicioProps> = ({
           </View>
           <Text style={[styles.kpiValue, { color: theme.warning }]}>{lowStockCount}</Text>
           <Text style={[styles.kpiTrend, { color: theme.textSecondary }]}>Toque para repor</Text>
-        </TouchableOpacity>
+        </Pressable>
 
-        <TouchableOpacity
-          style={[
+        <Pressable
+          style={({ pressed, hovered }) => [
             styles.kpiCard,
-            { backgroundColor: theme.card, borderColor: theme.border },
+            {
+              backgroundColor: hovered ? theme.cardElevated : theme.card,
+              borderColor: hovered ? theme.primary : theme.border,
+              transform: [{ scale: pressed ? 0.98 : hovered ? 1.01 : 1 }],
+            },
             !isDesktop && { minWidth: '47%' },
           ]}
           onPress={() => onNavigate('Alertas')}
@@ -135,7 +192,7 @@ export const TelaInicio: React.FC<TelaInicioProps> = ({
           </View>
           <Text style={[styles.kpiValue, { color: theme.danger }]}>{activeAlerts.length}</Text>
           <Text style={[styles.kpiTrend, { color: theme.textSecondary }]}>Pendentes de ação</Text>
-        </TouchableOpacity>
+        </Pressable>
       </View>
 
       <View style={[styles.bottomRow, !isDesktop && { flexDirection: 'column' }]}>
@@ -149,40 +206,45 @@ export const TelaInicio: React.FC<TelaInicioProps> = ({
           <View style={styles.chartHeader}>
             <View>
               <Text style={[styles.cardTitle, { color: theme.text }]}>
-                Faturamento Diário (Novembro)
+                Faturamento Diário (Últimos 15 dias)
               </Text>
               <Text style={[styles.cardSub, { color: theme.textSecondary }]}>
                 Toque em uma barra para ver o valor detalhado
               </Text>
             </View>
 
-            <View
-              style={[
-                styles.tooltipBadge,
-                { backgroundColor: theme.cardElevated, borderColor: theme.primary },
-              ]}
-            >
-              <Text style={[styles.tooltipDay, { color: theme.textSecondary }]}>
-                Dia {selectedDayObj.day}/11
-              </Text>
-              <Text style={[styles.tooltipVal, { color: theme.primary }]}>
-                R$ {selectedDayObj.value.toFixed(2).replace('.', ',')}
-              </Text>
-            </View>
+            {selectedDayObj && (
+              <View
+                style={[
+                  styles.tooltipBadge,
+                  { backgroundColor: theme.cardElevated, borderColor: theme.primary },
+                ]}
+              >
+                <Text style={[styles.tooltipDay, { color: theme.textSecondary }]}>
+                  Dia {selectedDayObj.fullDate}
+                </Text>
+                <Text style={[styles.tooltipVal, { color: theme.primary }]}>
+                  R$ {selectedDayObj.value.toFixed(2).replace('.', ',')}
+                </Text>
+              </View>
+            )}
           </View>
 
           <ScrollView horizontal showsHorizontalScrollIndicator={false}>
             <View style={styles.barsContainer}>
-              {DAILY_SALES_DATA.map((item) => {
-                const isSelected = item.day === selectedDay;
-                const heightPercent = Math.max(12, Math.round((item.value / maxChartValue) * 140));
+              {dailySales.map((item) => {
+                const isSelected = selectedDayObj?.key === item.key;
+                const heightPercent =
+                  item.value > 0 ? Math.max(18, Math.round((item.value / maxChartValue) * 140)) : 12;
 
                 return (
-                  <TouchableOpacity
-                    key={item.day}
-                    style={styles.barColumn}
-                    onPress={() => setSelectedDay(item.day)}
-                    activeOpacity={0.8}
+                  <Pressable
+                    key={item.key}
+                    style={({ hovered }) => [
+                      styles.barColumn,
+                      hovered && { transform: [{ scaleY: 1.04 }] },
+                    ]}
+                    onPress={() => setSelectedDayKey(item.key)}
                   >
                     <View
                       style={[
@@ -190,7 +252,7 @@ export const TelaInicio: React.FC<TelaInicioProps> = ({
                         {
                           height: heightPercent,
                           backgroundColor: isSelected ? theme.primary : theme.accentPurple,
-                          opacity: isSelected ? 1 : 0.65,
+                          opacity: isSelected ? 1 : item.value > 0 ? 0.7 : 0.25,
                         },
                       ]}
                     />
@@ -203,9 +265,9 @@ export const TelaInicio: React.FC<TelaInicioProps> = ({
                         },
                       ]}
                     >
-                      {item.day}
+                      {item.label}
                     </Text>
-                  </TouchableOpacity>
+                  </Pressable>
                 );
               })}
             </View>
@@ -221,48 +283,68 @@ export const TelaInicio: React.FC<TelaInicioProps> = ({
         >
           <View style={styles.alertsHeader}>
             <Text style={[styles.cardTitle, { color: theme.text }]}>Alertas Recentes</Text>
-            <TouchableOpacity onPress={() => onNavigate('Alertas')}>
+            <Pressable onPress={() => onNavigate('Alertas')}>
               <Text style={[styles.seeAllText, { color: theme.primary }]}>Ver todos</Text>
-            </TouchableOpacity>
+            </Pressable>
           </View>
 
           <View style={{ gap: 10, marginTop: 12 }}>
-            {activeAlerts.slice(0, 4).map((alert) => {
-              const badgeColor =
-                alert.type === 'Esgotado'
-                  ? theme.danger
-                  : alert.type === 'Vencimento'
-                  ? theme.info
-                  : theme.warning;
+            {activeAlerts.length === 0 ? (
+              <View style={[styles.emptyAlerts, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
+                <Ionicons name="checkmark-circle-outline" size={24} color={theme.success} />
+                <Text style={{ color: theme.textSecondary, fontSize: 13 }}>
+                  Nenhum alerta pendente no momento.
+                </Text>
+              </View>
+            ) : (
+              activeAlerts.slice(0, 4).map((alert) => {
+                const badgeColor =
+                  alert.type === 'Esgotado'
+                    ? theme.danger
+                    : alert.type === 'Vencimento'
+                    ? theme.info
+                    : theme.warning;
 
-              return (
-                <TouchableOpacity
-                  key={alert.id}
-                  style={[
-                    styles.alertRow,
-                    { backgroundColor: theme.inputBg, borderColor: theme.border },
-                  ]}
-                  onPress={() => onNavigate('Alertas')}
-                >
-                  <View style={[styles.alertDot, { backgroundColor: badgeColor }]} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.alertTitle, { color: theme.text }]} numberOfLines={1}>
-                      {alert.title}
-                    </Text>
-                    <Text style={[styles.alertDesc, { color: theme.textSecondary }]} numberOfLines={1}>
-                      {alert.description}
-                    </Text>
-                  </View>
-                  <Ionicons name="chevron-forward" size={16} color={theme.textSecondary} />
-                </TouchableOpacity>
-              );
-            })}
+                return (
+                  <Pressable
+                    key={alert.id}
+                    style={({ hovered }) => [
+                      styles.alertRow,
+                      {
+                        backgroundColor: hovered ? theme.cardElevated : theme.inputBg,
+                        borderColor: hovered ? theme.primary : theme.border,
+                      },
+                    ]}
+                    onPress={() => onNavigate('Alertas')}
+                  >
+                    <View style={[styles.alertDot, { backgroundColor: badgeColor }]} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.alertTitle, { color: theme.text }]} numberOfLines={1}>
+                        {alert.title}
+                      </Text>
+                      <Text style={[styles.alertDesc, { color: theme.textSecondary }]} numberOfLines={1}>
+                        {alert.description}
+                      </Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={16} color={theme.textSecondary} />
+                  </Pressable>
+                );
+              })
+            )}
           </View>
         </View>
       </View>
     </ScrollView>
   );
 };
+
+const webTransition = Platform.select({
+  web: {
+    transition: 'all 0.18s ease-in-out',
+    cursor: 'pointer',
+  } as any,
+  default: {},
+});
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
@@ -283,6 +365,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderRadius: 10,
     gap: 8,
+    ...webTransition,
   },
   scanShortcutText: { fontSize: 13, fontWeight: '700' },
   kpiGrid: {
@@ -295,6 +378,7 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     borderWidth: 1,
     gap: 8,
+    ...webTransition,
   },
   kpiTop: {
     flexDirection: 'row',
@@ -342,16 +426,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-end',
     height: 170,
-    gap: 8,
+    gap: 12,
     paddingTop: 10,
   },
   barColumn: {
     alignItems: 'center',
-    width: 22,
+    width: 24,
     gap: 6,
+    ...webTransition,
   },
   barFill: {
-    width: 14,
+    width: 16,
     borderRadius: 6,
   },
   barLabel: { fontSize: 10 },
@@ -366,6 +451,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   seeAllText: { fontSize: 13, fontWeight: '700' },
+  emptyAlerts: {
+    padding: 20,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+    gap: 8,
+  },
   alertRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -373,6 +465,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
     gap: 10,
+    ...webTransition,
   },
   alertDot: { width: 8, height: 8, borderRadius: 4 },
   alertTitle: { fontSize: 13, fontWeight: '600' },
