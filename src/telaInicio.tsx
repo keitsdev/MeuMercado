@@ -31,7 +31,6 @@ export const TelaInicio: React.FC<TelaInicioProps> = ({
   const { width } = useWindowDimensions();
   const isDesktop = width >= 900;
 
-  // Gera os últimos 15 dias reais e soma o faturamento de vendas (variation < 0) de cada dia
   const dailySales = useMemo(() => {
     const days: { key: string; label: string; fullDate: string; value: number }[] = [];
     const now = new Date();
